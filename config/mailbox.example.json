@@ -1,0 +1,12 @@
+{
+  "enabled": false,
+  "accessToken": "",
+  "imap": {
+    "host": "mail.example.com",
+    "port": 993,
+    "user": "checker@example.com",
+    "password": "",
+    "mailbox": "INBOX"
+  },
+  "listLimit": 20
+}

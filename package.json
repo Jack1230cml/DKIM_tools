@@ -23,6 +23,7 @@
   "dependencies": {
     "@kenjiuno/msgreader": "^1.29.0",
     "express": "^5.3.0",
+    "imapflow": "^2.4.3",
     "mailauth": "^7.3.0",
     "multer": "^2.4.0",
     "react": "^19.3.1",

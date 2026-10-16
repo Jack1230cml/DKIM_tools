@@ -115,3 +115,96 @@ test('MSG uploads accepted, including magic detection without msg suffix', async
   const form = new FormData(); form.append('email', new Blob(['invalid']), 'bad.msg');
   assert.equal((await fetch(url, { method: 'POST', body: form })).status, 400);
 });
+
+const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
+const { loadConfig, authorize, listMessages, readMessage } = require('../server/mailbox');
+const mailboxConfig = { enabled: true, accessToken: 'test-only-access-token-with-at-least-32-characters',
+  imap: { host: 'mail.example.com', port: 993, user: 'test@example.com', password: 'test-only-not-a-real-password', mailbox: 'INBOX' }, listLimit: 20 };
+function fakeImap(raw = original, overrides = {}) {
+  const client = new EventEmitter();
+  Object.assign(client, {
+    mailbox: { uidValidity: 123n, exists: 30 },
+    connect: async () => { client.connected = true; },
+    getMailboxLock: async (name, options) => {
+      assert.equal(name, 'INBOX'); assert.deepEqual(options, { readOnly: true });
+      return { release: () => { client.released = true; } };
+    },
+    fetchAll: async (range, query) => {
+      assert.equal(range, '11:30'); assert.equal(query.envelope, true); assert.equal(query.source, undefined);
+      return [{ uid: 29, size: raw.length, envelope: { subject: 'Older', from: [{ address: 'a@example.com' }] }, internalDate: new Date('2026-01-01') },
+        { uid: 30, size: raw.length, envelope: { subject: '<script>not executable</script>', from: [{ address: 'b@example.com' }] } }];
+    },
+    fetchOne: async (uid, query, options) => {
+      assert.equal(uid, '30'); assert.deepEqual(query, { uid: true, size: true }); assert.deepEqual(options, { uid: true });
+      return { uid: 30, size: raw.length };
+    },
+    download: async (uid, part, options) => {
+      assert.equal(uid, '30'); assert.equal(part, undefined); assert.equal(options.uid, true); assert.equal(options.maxBytes, 10 * 1024 * 1024 + 1);
+      return { content: Readable.from([raw]) };
+    },
+    close: () => { client.closed = true; }, ...overrides
+  });
+  return client;
+}
+test('mailbox config is opt-in, validates requirements and never returns file secrets in errors', t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dkim-config-'));
+  t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
+  const file = path.join(folder, 'mailbox.json');
+  assert.deepEqual(loadConfig(file), { enabled: false });
+  fs.writeFileSync(file, JSON.stringify(mailboxConfig));
+  assert.equal(loadConfig(file).imap.host, 'mail.example.com');
+  fs.writeFileSync(file, JSON.stringify({ ...mailboxConfig, accessToken: 'short' }));
+  assert.throws(() => loadConfig(file), { status: 503 });
+  fs.writeFileSync(file, '{"password": "private-not-to-be-disclosed"');
+  assert.throws(() => loadConfig(file), error => error.status === 503 && !error.message.includes('private-not-to-be-disclosed'));
+});
+test('mailbox requires a valid tool access token', () => {
+  assert.throws(() => authorize({ enabled: false }), { status: 503 });
+  assert.throws(() => authorize(mailboxConfig), { status: 401 });
+  assert.throws(() => authorize(mailboxConfig, 'Bearer wrong'), { status: 401 });
+  authorize(mailboxConfig, 'Bearer ' + mailboxConfig.accessToken);
+});
+test('mailbox listing is read-only, recent first, contains no credentials or source', async () => {
+  const client = fakeImap();
+  const data = await listMessages(mailboxConfig, () => client);
+  assert.equal(data.uidValidity, '123'); assert.equal(data.messages[0].uid, 30);
+  assert.equal(data.messages.length, 2); assert.equal(client.closed, true); assert.equal(client.released, true);
+  assert.ok(!JSON.stringify(data).includes(mailboxConfig.imap.password));
+});
+test('mailbox empty list and failures close connections', async () => {
+  const client = fakeImap(original, { mailbox: { exists: 0, uidValidity: 123n } });
+  assert.deepEqual((await listMessages(mailboxConfig, () => client)).messages, []);
+  const broken = fakeImap(original, { connect: async () => { throw Error('credentials must not leak'); } });
+  await assert.rejects(listMessages(mailboxConfig, () => broken), error => error.status === 502 && !error.message.includes('credentials'));
+  assert.equal(broken.closed, true);
+});
+test('mailbox downloads original bytes by UID and protects against stale UIDVALIDITY', async () => {
+  const raw = await signed(); const client = fakeImap(raw);
+  const downloaded = await readMessage(mailboxConfig, 30, '123', () => client);
+  assert.deepEqual(downloaded, raw);
+  assert.equal((await verifyMessage(downloaded, resolve)).signatures[0].status, 'pass');
+  assert.equal(client.released, true); assert.equal(client.closed, true);
+  await assert.rejects(readMessage(mailboxConfig, 30, '999', () => fakeImap()), { status: 409 });
+  await assert.rejects(readMessage(mailboxConfig, '1:*', '123', () => fakeImap()), { status: 400 });
+});
+test('mailbox rejects deleted, oversized and truncated messages', async () => {
+  await assert.rejects(readMessage(mailboxConfig, 30, '123', () => fakeImap(original, { fetchOne: async () => false })), { status: 404 });
+  await assert.rejects(readMessage(mailboxConfig, 30, '123', () => fakeImap(original, { fetchOne: async () => ({ size: 11 * 1024 * 1024 }) })), { status: 413 });
+  await assert.rejects(readMessage(mailboxConfig, 30, '123', () => fakeImap(original, { download: async () => ({ content: Readable.from([Buffer.from('short')]) }) })), { status: 502 });
+});
+test('mailbox HTTP rejects unauthenticated requests and verifies selected original mail', async t => {
+  const raw = await signed(); let connections = 0;
+  const server = createApp({ resolver: resolve, mailboxConfig: () => mailboxConfig, imapFactory: () => { connections++; return fakeImap(raw); } }).listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/api/mailbox`;
+  assert.equal((await fetch(url + '/messages')).status, 401); assert.equal(connections, 0);
+  const headers = { Authorization: 'Bearer ' + mailboxConfig.accessToken };
+  const listed = await fetch(url + '/messages', { headers });
+  assert.equal(listed.status, 200); assert.equal(listed.headers.get('cache-control'), 'no-store');
+  const data = await listed.json(); assert.equal(data.uidValidity, '123');
+  const result = await fetch(url + '/verify', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ uid: 30, uidValidity: data.uidValidity }) });
+  assert.equal(result.status, 200); assert.equal((await result.json()).signatures[0].status, 'pass');
+});

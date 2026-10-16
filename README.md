@@ -4,6 +4,52 @@
 
 上傳完整 `.eml` 原始郵件，系統讀取 DKIM domain / selector，以系統 DNS resolver 查詢 TXT public key，再用 `mailauth` 驗證簽章及已簽署內容。支援多個簽章、RSA 與 Ed25519；每次上傳最多 10 MiB、10 個簽章。上傳只在記憶體處理，不寫入磁碟。
 
+## Plesk mailbox（IMAP）設定
+
+可直接讀取一個 Plesk mailbox 的最近郵件，再逐封取得原始 MIME 做完整 DKIM 驗證。預設關閉，不需要提供任何密碼給開發者。
+
+1. 在 Application Root 複製範本（如已有設定檔，保留原檔）：
+
+   ```bash
+   cp -n config/mailbox.example.json config/mailbox.json
+   chmod 600 config/mailbox.json
+   ```
+
+2. 用 Plesk File Manager 或文字編輯器填入 `config/mailbox.json`：
+
+   ```json
+   {
+     "enabled": true,
+     "accessToken": "請換成至少32字元的隨機工具存取碼",
+     "imap": {
+       "host": "mail.your-domain.com",
+       "port": 993,
+       "user": "checker@your-domain.com",
+       "password": "你的郵箱密碼",
+       "mailbox": "INBOX"
+     },
+     "listLimit": 20
+   }
+   ```
+
+   - `host`：Plesk 郵箱的 IMAP 主機，必須符合郵件服務 TLS 憑證。使用 Plesk「設定郵件用戶端」提供的主機名稱；不要隨便改成 localhost 或 IP。
+   - `port`：TLS IMAP 預設 993。程式固定使用加密連線及驗證 TLS 憑證，沒有關閉憑證檢查的選項。
+   - `user` / `password`：完整郵件地址及 mailbox 密碼，不是 Plesk 管理員登入。
+   - `mailbox`：預設 `INBOX`，也可填該帳號有權讀取的資料夾。
+   - `accessToken`：另外產生的工具存取碼，不是郵箱密碼。可在自己的 server 用 `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` 產生；填入 JSON 並只分享給有權讀取此 mailbox 的人。不要使用上面的示例文字。
+   - `listLimit`：列出最近 1–50 封郵件，預設 20。
+
+3. 依 Node.js 部署流程安裝及 build，然後在 Plesk 按 **Restart App**。
+4. 使用 HTTPS 開啟網站，在「連接 Plesk 郵箱」輸入 `accessToken`，按「載入最近郵件」，再選一封按「驗證」。郵箱密碼只由後端讀取，不會傳到瀏覽器。
+
+所有 mailbox API 都需要存取碼；不要把它放在 URL 或前端程式。瀏覽器只在目前頁面的記憶體保留存取碼，不寫入 localStorage；可按「清除連接資料」清除存取碼、清單及結果。此功能是一個共用 mailbox 的存取控制，不是多使用者帳號系統。主機管理員仍應控制網站存取及流量。
+
+連線以 **read-only / EXAMINE** 模式開啟資料夾，不標示已讀、不刪信、不修改旗標。下載採用 UID 及 UIDVALIDITY，避免 mailbox 重建後誤讀另一封郵件；超過 10 MiB 或下載不完整會停止驗證。每次操作建立並關閉 IMAP 連線，不維持背景同步。只列郵件主旨、寄件者、日期及大小，不在網頁呈現郵件 HTML 或附件。
+
+`config/mailbox.json` 已被 `.gitignore` 排除，請勿強制加入 Git。它必須位於公開的 `dist` 目錄之外，並只允許 Plesk Node.js 執行帳號讀取。若你不想把設定放在專案內，可在 Plesk 自訂環境變數設定 `MAILBOX_CONFIG` 為私有 JSON 檔案的絕對路徑。JSON 密碼內的雙引號及反斜線需按 JSON 規則跳脫。
+
+網絡需允許網站 Node.js 連到 IMAP 主機 TCP 993，且郵件服務須提供有效 TLS 憑證。連接失敗時檢查 Plesk Mail、帳號、憑證及防火牆，不要停用 TLS 驗證。沒有你的實際 mailbox 設定前，測試只使用模擬 IMAP client 及真實簽署測試郵件，尚未驗證你的 Plesk 連線。
+
 ## Outlook .msg 支援
 
 亦接受 Outlook `.msg` 檔案，會讀取其中的 transport headers，提取 DKIM domain / selector，並查詢 DNS TXT record。不會重建 MIME 後冒充原始郵件進行驗證。

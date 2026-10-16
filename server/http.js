@@ -3,8 +3,9 @@ const multer = require('multer');
 const path = require('node:path');
 const { verifyMessage } = require('./verify');
 const { inspectMsg, MAGIC } = require('./msg');
+const mailbox = require('./mailbox');
 
-function createApp({ resolver } = {}) {
+function createApp({ resolver, mailboxConfig = mailbox.loadConfig, imapFactory } = {}) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
@@ -21,6 +22,24 @@ function createApp({ resolver } = {}) {
       res.json(isMsg ? await inspectMsg(req.file.buffer, resolver) : await verifyMessage(req.file.buffer, resolver));
     }
     catch (error) { next(error); }
+  });
+  app.use('/api/mailbox', (req, res, next) => {
+    try {
+      req.mailboxConfig = mailboxConfig();
+      mailbox.authorize(req.mailboxConfig, req.get('authorization'));
+      next();
+    } catch (error) { next(error); }
+  });
+  app.get('/api/mailbox/messages', async (req, res, next) => {
+    try { res.json(await mailbox.listMessages(req.mailboxConfig, imapFactory)); }
+    catch (error) { next(error); }
+  });
+  app.post('/api/mailbox/verify', express.json({ limit: '2kb' }), async (req, res, next) => {
+    try {
+      const { uid, uidValidity } = req.body || {};
+      const raw = await mailbox.readMessage(req.mailboxConfig, uid, uidValidity, imapFactory);
+      res.json(await verifyMessage(raw, resolver));
+    } catch (error) { next(error); }
   });
   app.use(express.static(path.join(__dirname, '..', 'dist'), { index: 'index.html' }));
   app.use((error, req, res, next) => {
