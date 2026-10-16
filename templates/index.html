@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DKIM Checker</title>
+<style>
+body{font:16px/1.7 system-ui,sans-serif;background:#f1f5f9;color:#17233b;margin:0}main{max-width:850px;margin:60px auto;padding:28px}h1{font-size:42px;line-height:1.2}small,.muted{color:#526179}.card{background:white;border:1px solid #dbe3ee;border-radius:16px;padding:26px;margin:20px 0}button{background:#234ed8;color:white;border:0;border-radius:8px;padding:12px 24px;font:inherit;cursor:pointer}button:disabled{opacity:.5}input{display:block;margin:20px 0;max-width:100%}.pass{color:#087443}.fail,.error{color:#b42318}pre{white-space:pre-wrap;overflow-wrap:anywhere;background:#f4f6fa;padding:16px}dl{display:grid;grid-template-columns:110px 1fr}dd{margin:0;overflow-wrap:anywhere}h2{font-size:22px}[hidden]{display:none}
+</style>
+<main><small>EMAIL AUTHENTICATION</small><h1>DKIM Checker</h1><p>上傳原始郵件，核對 DKIM 簽章與目前 DNS 公開金鑰。</p>
+<form class="card" id="form"><label for="email">選擇完整原始郵件（.eml）</label><input required type="file" id="email" name="email" accept=".eml,message/rfc822"><button id="submit">驗證 DKIM</button><p class="muted">上限 10 MiB。郵件只在伺服器記憶體中處理，程式不會將郵件儲存至磁碟或傳送給第三方；只會查詢 DNS。</p></form>
+<div id="status" role="status" aria-live="polite"></div><section id="results"></section>
+<p class="muted">驗證使用目前 DNS 記錄；寄件後更換或移除 key 可能導致舊郵件無法通過。DKIM 通過代表已簽署部分驗證成功，並不等同寄件人可信，也不包含 SPF／DMARC 驗證。</p></main>
+<script>
+const form=document.querySelector('#form'),status=document.querySelector('#status'),results=document.querySelector('#results'),button=document.querySelector('#submit');
+function el(tag,text,parent){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node}
+form.addEventListener('submit',async event=>{event.preventDefault();results.replaceChildren();status.textContent='正在查詢 DNS 及驗證簽章…';button.disabled=true;
+try{const response=await fetch('/api/verify',{method:'POST',body:new FormData(form)});const data=await response.json();if(!response.ok)throw Error(data.error||'驗證服務暫時無法使用。');status.textContent=data.message||`找到 ${data.signature_count} 個 DKIM 簽章。`;
+for(const item of data.signatures){const card=el('article','',results);card.className='card';el('h2',`簽章 ${item.index} · ${item.status.toUpperCase()}`,card).className=item.status;el('p',item.detail,card);const dl=el('dl','',card);for(const [label,key] of [['Domain','domain'],['Selector','selector'],['演算法','algorithm'],['DNS 名稱','dns_name']]){el('dt',label,dl);el('dd',item[key]||'—',dl)}if(item.dns_record){el('h3','DNS TXT record',card);el('pre',item.dns_record,card)}}if(data.truncated)el('p','只驗證首 10 個簽章，其餘未驗證。',results);
+}catch(error){status.textContent=error.message}finally{button.disabled=false}});
+</script></html>
