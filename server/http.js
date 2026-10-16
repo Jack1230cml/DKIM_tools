@@ -4,6 +4,7 @@ const path = require('node:path');
 const { verifyMessage } = require('./verify');
 const { inspectMsg, MAGIC } = require('./msg');
 const mailbox = require('./mailbox');
+const { createChallenge, findChallenge } = require('./challenge');
 
 function createApp({ resolver, mailboxConfig = mailbox.loadConfig, imapFactory } = {}) {
   const app = express();
@@ -39,6 +40,17 @@ function createApp({ resolver, mailboxConfig = mailbox.loadConfig, imapFactory }
       const { uid, uidValidity } = req.body || {};
       const raw = await mailbox.readMessage(req.mailboxConfig, uid, uidValidity, imapFactory);
       res.json(await verifyMessage(raw, resolver));
+    } catch (error) { next(error); }
+  });
+  app.post('/api/mailbox/challenges', async (req, res, next) => {
+    try { res.json(await createChallenge(req.mailboxConfig, imapFactory)); }
+    catch (error) { next(error); }
+  });
+  app.post('/api/mailbox/challenges/check', express.json({ limit: '4kb' }), async (req, res, next) => {
+    try {
+      const found = await findChallenge(req.mailboxConfig, req.body?.challenge, imapFactory);
+      if (!found) return res.json({ state: 'waiting' });
+      res.json({ state: 'matched', uid: found.uid, subject: found.subject, result: await verifyMessage(found.raw, resolver) });
     } catch (error) { next(error); }
   });
   app.use(express.static(path.join(__dirname, '..', 'dist'), { index: 'index.html' }));

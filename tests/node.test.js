@@ -208,3 +208,81 @@ test('mailbox HTTP rejects unauthenticated requests and verifies selected origin
   const result = await fetch(url + '/verify', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ uid: 30, uidValidity: data.uidValidity }) });
   assert.equal(result.status, 200); assert.equal((await result.json()).signatures[0].status, 'pass');
 });
+
+const { createChallenge, findChallenge, decodeChallenge } = require('../server/challenge');
+function challengeClient(raw, subject, matches = []) {
+  return fakeImap(raw, {
+    mailbox: { uidValidity: 123n, uidNext: 31, exists: 30 },
+    search: async (query, options) => {
+      assert.equal(query.subject, subject); assert.equal(query.uid, '31:*'); assert.deepEqual(options, { uid: true });
+      return matches;
+    },
+    fetchOne: async (uid, query, options) => {
+      assert.deepEqual(options, { uid: true });
+      return { uid: Number(uid), size: raw.length, envelope: { subject: Number(uid) === 33 ? subject : `Re: ${subject}` } };
+    },
+    download: async (uid, part, options) => {
+      assert.equal(uid, '33'); assert.equal(options.uid, true);
+      return { content: Readable.from([raw]) };
+    }
+  });
+}
+async function newChallenge(now = Date.now()) {
+  return createChallenge(mailboxConfig, () => challengeClient(original, ''), now);
+}
+test('subject challenges use random subjects, signed expiry and mailbox context', async () => {
+  const now = Date.now();
+  const first = await newChallenge(now), second = await newChallenge(now);
+  assert.match(first.subject, /^DKIM-CHECK-[a-f0-9]{32}$/);
+  assert.notEqual(first.subject, second.subject);
+  assert.equal(first.recipient, mailboxConfig.imap.user);
+  assert.equal(first.expiresAt, now + 15 * 60 * 1000);
+  assert.equal(decodeChallenge(first.challenge, mailboxConfig, now).startUid, 31);
+  assert.throws(() => decodeChallenge(first.challenge, mailboxConfig, first.expiresAt), { status: 410 });
+  assert.throws(() => decodeChallenge(first.challenge + 'tampered', mailboxConfig, now), { status: 400 });
+  assert.throws(() => decodeChallenge(first.challenge, { ...mailboxConfig, imap: { ...mailboxConfig.imap, mailbox: 'Other' } }, now), { status: 400 });
+  assert.throws(() => decodeChallenge(null, mailboxConfig, now), { status: 400 });
+});
+test('subject search waits when only older messages or substring matches exist', async () => {
+  const data = await newChallenge();
+  const client = challengeClient(original, data.subject, [20, 32]);
+  client.download = () => { throw Error('must never download nonmatching messages'); };
+  const found = await findChallenge(mailboxConfig, data.challenge, () => client);
+  assert.equal(found, null); assert.equal(client.released, true); assert.equal(client.closed, true);
+});
+test('subject search matches exact subject beyond recent-message listing and downloads original bytes', async () => {
+  const data = await newChallenge();
+  const raw = await signed();
+  const client = challengeClient(raw, data.subject, [34, 33, 32, 20]);
+  const found = await findChallenge(mailboxConfig, data.challenge, () => client);
+  assert.equal(found.uid, 33); assert.equal(found.subject, data.subject); assert.deepEqual(found.raw, raw);
+  assert.equal((await verifyMessage(found.raw, resolve)).signatures[0].status, 'pass');
+});
+test('subject challenge rejects mailbox rebuilds and oversized matching messages', async () => {
+  const data = await newChallenge();
+  const rebuilt = challengeClient(original, data.subject);
+  rebuilt.mailbox.uidValidity = 999n;
+  await assert.rejects(findChallenge(mailboxConfig, data.challenge, () => rebuilt), { status: 409 });
+  const oversized = challengeClient(original, data.subject, [33]);
+  oversized.fetchOne = async () => ({ uid: 33, size: 11 * 1024 * 1024, envelope: { subject: data.subject } });
+  await assert.rejects(findChallenge(mailboxConfig, data.challenge, () => oversized), { status: 413 });
+});
+test('challenge endpoints require authentication, wait, and return verification only on exact match', async t => {
+  const raw = await signed(); let subject = ''; let matches = [];
+  const server = createApp({ resolver: resolve, mailboxConfig: () => mailboxConfig, imapFactory: () => challengeClient(raw, subject, matches) }).listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/api/mailbox/challenges`;
+  assert.equal((await fetch(url, { method: 'POST' })).status, 401);
+  const headers = { Authorization: 'Bearer ' + mailboxConfig.accessToken, 'Content-Type': 'application/json' };
+  const created = await fetch(url, { method: 'POST', headers });
+  assert.equal(created.status, 200);
+  const data = await created.json(); subject = data.subject;
+  const check = () => fetch(url + '/check', { method: 'POST', headers, body: JSON.stringify({ challenge: data.challenge }) });
+  assert.equal((await (await check()).json()).state, 'waiting');
+  matches = [33];
+  const response = await check(); assert.equal(response.status, 200);
+  const verified = await response.json();
+  assert.equal(verified.state, 'matched'); assert.equal(verified.subject, subject);
+  assert.equal(verified.result.signatures[0].status, 'pass');
+});

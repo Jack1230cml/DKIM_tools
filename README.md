@@ -50,6 +50,20 @@
 
 網絡需允許網站 Node.js 連到 IMAP 主機 TCP 993，且郵件服務須提供有效 TLS 憑證。連接失敗時檢查 Plesk Mail、帳號、憑證及防火牆，不要停用 TLS 驗證。沒有你的實際 mailbox 設定前，測試只使用模擬 IMAP client 及真實簽署測試郵件，尚未驗證你的 Plesk 連線。
 
+## 用隨機 Subject 自動檢查
+
+不需要修改現有 `mailbox.json`。完成 IMAP 設定後：
+
+1. 在網頁「連接 Plesk 郵箱」輸入工具存取碼。
+2. 按 **產生 subject 並等待郵件**。系統先連接 mailbox 記錄 UIDNEXT / UIDVALIDITY，再產生 `DKIM-CHECK-` 加上 32 位隨機十六進位字元的 subject，顯示收件地址。
+3. 用你想測試的寄件帳號，寄送一封新郵件到該地址，subject 完整貼上系統產生的值，不要加 `Re:`、前後空白或其他文字。
+4. 保持本頁開啟。頁面每 10 秒向後端查詢一次；找到開始後收到且 subject **完全相符（包括大小寫）** 的第一封郵件後，下載原始 MIME 並自動顯示 DKIM 結果。
+5. 最多等待 15 分鐘，可隨時按 **停止等待**。逾時、重新整理頁面或停止後，可產生新的 subject 再測試。
+
+IMAP 主旨搜尋只作候選篩選，後端會核對解碼後的完整主旨及 UID 範圍。因此包含隨機字串但多了其他文字的信件不會被驗證，舊 UID 不會被選中。搜尋涵蓋設定資料夾內的新郵件，不受最近郵件清單的 `listLimit` 限制；相似候選超過 100 封會停止並要求重新產生 subject。若你把郵件放到另一資料夾，需相應修改 `imap.mailbox`。
+
+每個 challenge 有 HMAC 簽署及期限，綁定目前 mailbox 設定，不需資料庫或背景程序；適用 Plesk 多個 Node.js worker。頁面關閉或按停止後不會繼續背景輪詢。更改 mailbox 或 accessToken 會令既有 challenge 失效。找到郵件只代表 subject 配對成功，**不代表 DKIM 通過**；應查看實際驗證結果，也不能單憑 subject 確認寄件人身份。
+
 ## Outlook .msg 支援
 
 亦接受 Outlook `.msg` 檔案，會讀取其中的 transport headers，提取 DKIM domain / selector，並查詢 DNS TXT record。不會重建 MIME 後冒充原始郵件進行驗證。

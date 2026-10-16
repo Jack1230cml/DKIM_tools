@@ -67,7 +67,12 @@ async function readMessage(config, uid, uidValidity, factory) {
   if (!Number.isSafeInteger(uid) || uid < 1 || uid > 0xffffffff || typeof uidValidity !== 'string' || !/^\d{1,20}$/.test(uidValidity)) throw problem(400, '郵件識別碼無效，請重新載入清單。');
   return withMailbox(config, async client => {
     if (String(client.mailbox.uidValidity) !== uidValidity) throw problem(409, 'Mailbox 已更新，請重新載入清單再選擇郵件。');
-    const metadata = await client.fetchOne(String(uid), { uid: true, size: true }, { uid: true });
+    return downloadRaw(client, uid);
+  }, factory);
+}
+async function downloadRaw(client, uid, expectedSubject) {
+    const metadata = await client.fetchOne(String(uid), { uid: true, size: true, ...(expectedSubject ? { envelope: true } : {}) }, { uid: true });
+    if (metadata && expectedSubject && metadata.envelope?.subject !== expectedSubject) throw problem(409, '郵件主旨已不相符，請重新開始檢查。');
     if (!metadata) throw problem(404, '郵件已不存在，請重新載入清單。');
     if (!Number.isFinite(metadata.size) || metadata.size > LIMIT) throw problem(413, '郵件超過 10 MiB，無法驗證。');
     const download = await client.download(String(uid), undefined, { uid: true, maxBytes: LIMIT + 1 });
@@ -81,6 +86,5 @@ async function readMessage(config, uid, uidValidity, factory) {
     const raw = Buffer.concat(chunks);
     if (raw.length !== metadata.size) throw problem(502, '原始郵件下載不完整，未執行驗證。');
     return raw;
-  }, factory);
 }
-module.exports = { loadConfig, authorize, listMessages, readMessage };
+module.exports = { loadConfig, authorize, listMessages, readMessage, withMailbox, downloadRaw };
