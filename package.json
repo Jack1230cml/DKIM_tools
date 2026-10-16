@@ -1,0 +1,36 @@
+{
+  "name": "dkim_tools",
+  "version": "1.0.0",
+  "description": "React + Node.js DKIM email signature checker for Plesk",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "build": "vite build",
+    "test": "node --test tests/node.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Jack1230cml/DKIM_tools.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "bugs": {
+    "url": "https://github.com/Jack1230cml/DKIM_tools/issues"
+  },
+  "homepage": "https://github.com/Jack1230cml/DKIM_tools#readme",
+  "dependencies": {
+    "express": "^5.3.0",
+    "mailauth": "^7.3.0",
+    "multer": "^2.4.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "vite": "^8.3.4"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}

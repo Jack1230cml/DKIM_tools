@@ -2,3 +2,7 @@
 __pycache__/
 .pytest_cache/
 *.eml
+node_modules/
+dist/
+.env
+npm-debug.log*
