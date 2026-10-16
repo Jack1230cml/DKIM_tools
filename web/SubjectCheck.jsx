@@ -31,7 +31,7 @@ export default function SubjectCheck({ api, busy, setBusy, onResult, onMessage }
           if (work.current.id !== id) return;
           if (response.state === 'matched') {
             setWaiting(false); setBusy(false); onResult(response.result);
-            onMessage(`已找到 subject 完全相符的郵件（UID ${response.uid}）。${response.result.message || 'DKIM 驗證已完成，請查看結果。'}`);
+            onMessage(`已找到 subject 完全相符的郵件。${response.result.message || 'DKIM 驗證已完成，請查看結果。'}`);
           } else {
             work.current.timer = setTimeout(poll, Math.min(data.pollInterval, Math.max(0, data.expiresAt - Date.now())));
           }

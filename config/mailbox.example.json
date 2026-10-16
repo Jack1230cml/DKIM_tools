@@ -6,6 +6,5 @@
     "user": "checker@example.com",
     "password": "",
     "mailbox": "INBOX"
-  },
-  "listLimit": 20
+  }
 }

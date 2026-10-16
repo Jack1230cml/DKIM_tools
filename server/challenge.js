@@ -3,7 +3,7 @@ const { withMailbox, downloadRaw } = require('./mailbox');
 const TTL = 15 * 60 * 1000;
 function problem(status, message) { return Object.assign(new Error(message), { status }); }
 function signature(payload, config) {
-  return createHmac('sha256', config.challengeSecret || config.accessToken).update(JSON.stringify([config.imap.host, config.imap.port, config.imap.user, config.imap.mailbox, payload])).digest('base64url');
+  return createHmac('sha256', config.challengeSecret).update(JSON.stringify([config.imap.host, config.imap.port, config.imap.user, config.imap.mailbox, payload])).digest('base64url');
 }
 function decodeChallenge(token, config, now = Date.now()) {
   if (typeof token !== 'string' || token.length > 2000) throw problem(400, '檢查識別碼無效，請重新產生 subject。');

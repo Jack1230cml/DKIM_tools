@@ -43,87 +43,24 @@ test('unsigned mail and invalid mail', async () => {
 test('reject excess signatures', async () => {
   await assert.rejects(verifyMessage(Buffer.from('DKIM-Signature: bad\r\n'.repeat(11) + '\r\nbody'), resolve), { status: 400 });
 });
-test('HTTP serves React build and validates multipart uploads', async t => {
-  const server = createApp({ resolver: resolve }).listen(0, '127.0.0.1');
+test('HTTP serves React build and removes obsolete APIs', async t => {
+  const server = createApp().listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const base = `http://127.0.0.1:${server.address().port}`;
   const index = await fetch(base);
   assert.equal(index.status, 200); assert.match(await index.text(), /assets\/index-/);
-  const health = await fetch(base + '/api/health');
-  assert.equal(health.status, 200);
-  const healthData = await health.json();
-  assert.equal(healthData.apiVersion, 2);
-  assert.equal(healthData.features.publicSubjectChecks, true);
-  const form = new FormData(); form.append('email', new Blob([await signed()]), 'test.eml');
-  const response = await fetch(base + '/api/verify', { method: 'POST', body: form });
-  assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.equal((await response.json()).signatures[0].status, 'pass');
-  assert.equal((await fetch(base + '/api/verify', { method: 'POST' })).status, 400);
-  const big = new FormData(); big.append('email', new Blob([Buffer.alloc(10 * 1024 * 1024 + 1)]), 'big.eml');
-  assert.equal((await fetch(base + '/api/verify', { method: 'POST', body: big })).status, 413);
-});
-
-const CFB = require('cfb');
-const { readMsg, inspectMsgHeaders, inspectMsg, MAGIC } = require('../server/msg');
-function makeMsg(headers) {
-  const file = CFB.utils.cfb_new();
-  CFB.utils.cfb_add(file, '__properties_version1.0', Buffer.alloc(32));
-  if (headers !== undefined) CFB.utils.cfb_add(file, '__substg1.0_007D001F', Buffer.from(headers + '\0', 'utf16le'));
-  return CFB.write(file, { type: 'buffer' });
-}
-test('real MSG container extracts folded Unicode transport headers', async () => {
-  const headers = 'From: sender@example.com\r\nDKIM-Signature: v=1; a=rsa-sha256;\r\n d=example.com; s=test; b=abc; bh=abc\r\n';
-  const raw = makeMsg(headers);
-  assert.match(readMsg(raw), /DKIM-Signature/);
-  const result = await inspectMsg(raw, async (name, type) => {
-    assert.equal(name, 'test._domainkey.example.com'); assert.equal(type, 'TXT'); return [[record]];
-  });
-  assert.equal(result.verification, 'unavailable');
-  assert.equal(result.signatures[0].status, 'not_verified');
-  assert.equal(result.signatures[0].dns_status, 'found');
-  assert.equal(result.signatures[0].dns_record, record);
-});
-test('MSG missing transport headers does not claim absence of a signature in original mail', async () => {
-  const result = await inspectMsg(makeMsg(), resolve);
-  assert.equal(result.verification, 'unavailable');
-  assert.equal(result.signature_count, 0);
-  assert.match(result.message, /沒有保留 transport headers/);
-});
-test('MSG DNS failures never become cryptographic failure or success', async () => {
-  const headers = 'DKIM-Signature: d=example.com; s=test; b=abc\r\n';
-  for (const [code, expected] of [['ENODATA', 'missing'], ['ETIMEOUT', 'error']]) {
-    const result = await inspectMsgHeaders(headers, async () => { throw Object.assign(new Error(code), { code }); });
-    assert.equal(result.signatures[0].status, 'not_verified');
-    assert.equal(result.signatures[0].dns_status, expected);
+  const health = await (await fetch(base + '/api/health')).json();
+  assert.equal(health.apiVersion, 3); assert.equal(health.features.publicSubjectChecks, true);
+  for (const [route, method] of [['/api/verify','POST'],['/api/mailbox/messages','GET'],['/api/mailbox/verify','POST']]) {
+    assert.equal((await fetch(base + route, { method })).status, 404);
   }
-});
-test('invalid MSG and malformed headers handled safely', async () => {
-  assert.throws(() => readMsg(Buffer.from('not msg')), { status: 400 });
-  assert.throws(() => readMsg(Buffer.concat([MAGIC, Buffer.alloc(100)])), { status: 400 });
-  const result = await inspectMsgHeaders('DKIM-Signature: d=example.com; s=test; d=other.com', () => { throw Error('should not query'); });
-  assert.equal(result.signatures[0].dns_status, 'not_checked');
-});
-test('MSG uploads accepted, including magic detection without msg suffix', async t => {
-  const server = createApp({ resolver: resolve }).listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  const url = `http://127.0.0.1:${server.address().port}/api/verify`;
-  for (const filename of ['outlook.msg', 'outlook.eml']) {
-    const form = new FormData(); form.append('email', new Blob([makeMsg('DKIM-Signature: d=example.com; s=test\r\n')]), filename);
-    const response = await fetch(url, { method: 'POST', body: form });
-    assert.equal(response.status, 200);
-    const data = await response.json();
-    assert.equal(data.input_format, 'msg'); assert.equal(data.signatures[0].status, 'not_verified');
-  }
-  const form = new FormData(); form.append('email', new Blob(['invalid']), 'bad.msg');
-  assert.equal((await fetch(url, { method: 'POST', body: form })).status, 400);
 });
 
 const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
-const { loadConfig, authorize, listMessages, readMessage } = require('../server/mailbox');
-const mailboxConfig = { enabled: true, accessToken: 'test-only-access-token-with-at-least-32-characters',
+const { loadConfig, withMailbox, downloadRaw } = require('../server/mailbox');
+const mailboxConfig = { enabled: true, challengeSecret: 'private-test-signing-secret-at-least-32-characters', accessToken: 'test-only-access-token-with-at-least-32-characters',
   imap: { host: 'mail.example.com', port: 993, user: 'test@example.com', password: 'test-only-not-a-real-password', mailbox: 'INBOX' }, listLimit: 20 };
 function fakeImap(raw = original, overrides = {}) {
   const client = new EventEmitter();
@@ -164,53 +101,23 @@ test('mailbox config is opt-in, validates requirements and never returns file se
   fs.writeFileSync(file, '{"password": "private-not-to-be-disclosed"');
   assert.throws(() => loadConfig(file), error => error.status === 503 && !error.message.includes('private-not-to-be-disclosed'));
 });
-test('mailbox requires a valid tool access token', () => {
-  assert.throws(() => authorize({ enabled: false }), { status: 503 });
-  assert.throws(() => authorize(mailboxConfig), { status: 401 });
-  assert.throws(() => authorize(mailboxConfig, 'Bearer wrong'), { status: 401 });
-  authorize(mailboxConfig, 'Bearer ' + mailboxConfig.accessToken);
-});
-test('mailbox listing is read-only, recent first, contains no credentials or source', async () => {
-  const client = fakeImap();
-  const data = await listMessages(mailboxConfig, () => client);
-  assert.equal(data.uidValidity, '123'); assert.equal(data.messages[0].uid, 30);
-  assert.equal(data.messages.length, 2); assert.equal(client.closed, true); assert.equal(client.released, true);
-  assert.ok(!JSON.stringify(data).includes(mailboxConfig.imap.password));
-});
-test('mailbox empty list and failures close connections', async () => {
-  const client = fakeImap(original, { mailbox: { exists: 0, uidValidity: 123n } });
-  assert.deepEqual((await listMessages(mailboxConfig, () => client)).messages, []);
-  const broken = fakeImap(original, { connect: async () => { throw Error('credentials must not leak'); } });
-  await assert.rejects(listMessages(mailboxConfig, () => broken), error => error.status === 502 && !error.message.includes('credentials'));
-  assert.equal(broken.closed, true);
-});
-test('mailbox downloads original bytes by UID and protects against stale UIDVALIDITY', async () => {
+test('mailbox is read-only, downloads exact bytes and closes connections', async () => {
   const raw = await signed(); const client = fakeImap(raw);
-  const downloaded = await readMessage(mailboxConfig, 30, '123', () => client);
+  const downloaded = await withMailbox(mailboxConfig, client => downloadRaw(client, 30), () => client);
   assert.deepEqual(downloaded, raw);
   assert.equal((await verifyMessage(downloaded, resolve)).signatures[0].status, 'pass');
   assert.equal(client.released, true); assert.equal(client.closed, true);
-  await assert.rejects(readMessage(mailboxConfig, 30, '999', () => fakeImap()), { status: 409 });
-  await assert.rejects(readMessage(mailboxConfig, '1:*', '123', () => fakeImap()), { status: 400 });
 });
-test('mailbox rejects deleted, oversized and truncated messages', async () => {
-  await assert.rejects(readMessage(mailboxConfig, 30, '123', () => fakeImap(original, { fetchOne: async () => false })), { status: 404 });
-  await assert.rejects(readMessage(mailboxConfig, 30, '123', () => fakeImap(original, { fetchOne: async () => ({ size: 11 * 1024 * 1024 }) })), { status: 413 });
-  await assert.rejects(readMessage(mailboxConfig, 30, '123', () => fakeImap(original, { download: async () => ({ content: Readable.from([Buffer.from('short')]) }) })), { status: 502 });
-});
-test('mailbox HTTP rejects unauthenticated requests and verifies selected original mail', async t => {
-  const raw = await signed(); let connections = 0;
-  const server = createApp({ resolver: resolve, mailboxConfig: () => mailboxConfig, imapFactory: () => { connections++; return fakeImap(raw); } }).listen(0, '127.0.0.1');
-  await new Promise(resolve => server.once('listening', resolve));
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  const url = `http://127.0.0.1:${server.address().port}/api/mailbox`;
-  assert.equal((await fetch(url + '/messages')).status, 401); assert.equal(connections, 0);
-  const headers = { Authorization: 'Bearer ' + mailboxConfig.accessToken };
-  const listed = await fetch(url + '/messages', { headers });
-  assert.equal(listed.status, 200); assert.equal(listed.headers.get('cache-control'), 'no-store');
-  const data = await listed.json(); assert.equal(data.uidValidity, '123');
-  const result = await fetch(url + '/verify', { method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ uid: 30, uidValidity: data.uidValidity }) });
-  assert.equal(result.status, 200); assert.equal((await result.json()).signatures[0].status, 'pass');
+test('mailbox closes failed connections and rejects oversized, deleted or truncated mail', async () => {
+  const broken = fakeImap(original, { connect: async () => { throw Error('credentials must not leak'); } });
+  await assert.rejects(withMailbox(mailboxConfig, () => null, () => broken), error => error.status === 502 && !error.message.includes('credentials'));
+  assert.equal(broken.closed, true);
+  for (const [overrides,status] of [
+    [{ fetchOne: async () => false },404],
+    [{ fetchOne: async () => ({ size: 11 * 1024 * 1024 }) },413],
+    [{ download: async () => ({ content: Readable.from([Buffer.from('short')]) }) },502]]) {
+    await assert.rejects(withMailbox(mailboxConfig, client => downloadRaw(client, 30), () => fakeImap(original, overrides)), { status });
+  }
 });
 
 const { createChallenge, findChallenge, decodeChallenge } = require('../server/challenge');
@@ -273,12 +180,12 @@ test('subject challenge rejects mailbox rebuilds and oversized matching messages
 });
 test('public challenge endpoints wait and return verification only on exact match without access code', async t => {
   const raw = await signed(); let subject = ''; let matches = [];
-  const server = createApp({ resolver: resolve, mailboxConfig: () => mailboxConfig, imapFactory: () => challengeClient(raw, subject, matches) }).listen(0, '127.0.0.1');
+  const server = createApp({ resolver: resolve, mailboxConfig: () => mailboxConfig, imapFactory: () => challengeClient(raw, subject, matches), limits: { cooldownMs: 0 } }).listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}/api/mailbox/challenges`;
   const headers = { 'Content-Type': 'application/json' };
-  const created = await fetch(url, { method: 'POST', headers });
+  const created = await fetch(url, { method: 'POST', headers, body: '{}' });
   assert.equal(created.status, 200);
   const data = await created.json(); subject = data.subject;
   const check = () => fetch(url + '/check', { method: 'POST', headers, body: JSON.stringify({ challenge: data.challenge }) });
@@ -295,21 +202,23 @@ test('new config works without accessToken, auto-creates a stable private signin
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dkim-public-config-'));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
   const file = path.join(folder, 'mailbox.json');
-  const config = { ...mailboxConfig }; delete config.accessToken;
+  const config = { ...mailboxConfig }; delete config.accessToken; delete config.challengeSecret;
   fs.writeFileSync(file, JSON.stringify(config));
   const first = loadConfig(file), second = loadConfig(file);
   assert.match(first.challengeSecret, /^[a-f0-9]{64}$/);
   assert.equal(first.challengeSecret, second.challengeSecret);
   assert.equal(fs.statSync(path.join(folder, '.challenge-secret')).mode & 0o777, 0o600);
-  assert.throws(() => authorize(first, 'Bearer anything'), { status: 401 });
 });
 
-test('legacy accessToken stays server-side as an internal signing secret', t => {
+test('formerly shared accessToken is never reused as a public challenge signing key', t => {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'dkim-legacy-config-'));
   t.after(() => fs.rmSync(folder, { recursive: true, force: true }));
-  const file = path.join(folder, 'mailbox.json'); fs.writeFileSync(file, JSON.stringify(mailboxConfig));
-  assert.equal(loadConfig(file).challengeSecret, mailboxConfig.accessToken);
+  const file = path.join(folder, 'mailbox.json'); const config = { ...mailboxConfig }; delete config.challengeSecret;
+  fs.writeFileSync(file, JSON.stringify(config));
+  const loaded = loadConfig(file);
+  assert.notEqual(loaded.challengeSecret, mailboxConfig.accessToken);
+  assert.match(loaded.challengeSecret, /^[a-f0-9]{64}$/);
 });
 
 test('public challenge never exposes mailbox secrets or arbitrary mailbox access', async t => {
@@ -319,16 +228,110 @@ test('public challenge never exposes mailbox secrets or arbitrary mailbox access
   await new Promise(resolve => server.once('listening', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}/api/mailbox`;
-  const created = await fetch(url + '/challenges', { method: 'POST' });
+  const created = await fetch(url + '/challenges', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
   assert.equal(created.status, 200);
   const data = await created.json(); const text = JSON.stringify(data);
   assert.ok(!text.includes(config.imap.password)); assert.ok(!text.includes(config.challengeSecret));
-  assert.equal((await fetch(url + '/messages')).status, 401);
-  assert.equal((await fetch(url + '/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid: 30, uidValidity: '123' }) })).status, 401);
+  assert.equal((await fetch(url + '/messages')).status, 404);
+  assert.equal((await fetch(url + '/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid: 30, uidValidity: '123' }) })).status, 404);
   const before = connections;
   const [encoded, mac] = data.challenge.split('.');
   const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString()); payload.subject = 'some private subject';
   const forged = Buffer.from(JSON.stringify(payload)).toString('base64url') + '.' + mac;
   const result = await fetch(url + '/challenges/check', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ challenge: forged }) });
   assert.equal(result.status, 400); assert.equal(connections, before);
+});
+
+const { createChallengeCache } = require('../server/security');
+const { verifyIsolated } = require('../server/verify-isolated');
+test('mail parsing rejects oversized headers, messages and DNS records', async () => {
+  await assert.rejects(verifyMessage(Buffer.from('X-Test: ' + 'x'.repeat(65536) + '\r\n\r\nbody')), { status: 413 });
+  await assert.rejects(verifyMessage(Buffer.alloc(10 * 1024 * 1024 + 1)), { status: 413 });
+  const result = await verifyMessage(await signed(), async () => [['p=' + 'x'.repeat(17000)]]);
+  assert.notEqual(result.signatures[0].status, 'pass');
+});
+test('production verifier uses isolated workers and kills overdue workers', async t => {
+  assert.equal((await verifyIsolated(original)).signature_count, 0);
+  const raw = (await signed()).toString().replace('Original body', 'Changed body');
+  assert.equal((await verifyIsolated(Buffer.from(raw))).signatures[0].status, 'fail');
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dkim-worker-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'hang.js'); fs.writeFileSync(file, 'setInterval(() => {}, 1000);');
+  await assert.rejects(verifyIsolated(original, undefined, { timeoutMs: 50, workerFile: file }), { status: 504 });
+});
+test('IMAP deadline closes a hung connection and releases the lock', async () => {
+  const client = fakeImap();
+  await assert.rejects(withMailbox(mailboxConfig, () => new Promise(() => {}), () => client, { timeoutMs: 15 }), { status: 504 });
+  assert.equal(client.closed, true); assert.equal(client.released, true);
+});
+test('challenge cache coalesces concurrent work, throttles polling, caches results, and bounds storage', async () => {
+  let time = 1000, calls = 0, finish;
+  const cache = createChallengeCache({ maxEntries: 1, now: () => time });
+  const action = () => { calls++; return new Promise(resolve => { finish = resolve; }); };
+  const first = cache('token', 100000, action); const duplicate = cache('token', 100000, action);
+  await Promise.resolve(); assert.equal(calls, 1);
+  finish({ state: 'waiting' }); await Promise.all([first, duplicate]);
+  await cache('token', 100000, () => { throw Error('must not poll early'); });
+  time += 11000;
+  const done = await cache('token', 100000, async () => ({ state: 'matched', result: { signatures: [] } }));
+  time += 11000;
+  assert.deepEqual(await cache('token', 100000, () => { throw Error('must not repeat completed work'); }), done);
+  await assert.rejects(cache('other', 200000, async () => ({})), { status: 503 });
+  time = 100001; await cache('other', 200000, async () => ({ state: 'waiting' }));
+});
+test('JSON, origin, body limits, private paths, security headers and error sanitization', async t => {
+  let calls = 0;
+  const server = createApp({ mailboxConfig: () => { calls++; throw Error('private-password-must-not-leak'); } }).listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`, url = base + '/api/mailbox/challenges';
+  for (const [headers,body,status] of [
+    [{},'{}',415],
+    [{'Content-Type':'application/json','Origin':'https://evil.example'},'{}',403],
+    [{'Content-Type':'application/json','Sec-Fetch-Site':'cross-site'},'{}',403],
+    [{'Content-Type':'application/json'},'{"secret":"private-input"',400],
+    [{'Content-Type':'application/json'},JSON.stringify({x:'x'.repeat(5000)}),413],
+    [{'Content-Type':'application/json','Content-Encoding':'gzip'},'not gzip',415]]) {
+    const response = await fetch(url, { method: 'POST', headers, body });
+    assert.equal(response.status, status); assert.ok(!(await response.text()).includes('private-input'));
+  }
+  assert.equal(calls, 0);
+  const error = await fetch(url, { method: 'POST', headers: {'Content-Type':'application/json'}, body:'{}' });
+  assert.equal(error.status, 500); assert.ok(!(await error.text()).includes('private-password'));
+  const response = await fetch(base + '/api/health');
+  assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'none'/);
+  assert.equal(response.headers.get('x-frame-options'), 'DENY');
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  for (const route of ['/config/mailbox.json','/.git/config','/config/.challenge-secret','/app.js']) assert.equal((await fetch(base+route)).status,404);
+});
+test('IP rate limit cannot be bypassed with spoofed forwarded IPs', async t => {
+  let calls = 0;
+  const server = createApp({ limits: { create: 1 }, mailboxConfig: () => mailboxConfig,
+    imapFactory: () => { calls++; return challengeClient(original,''); } }).listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/api/mailbox/challenges`;
+  const first = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'198.51.100.1'},body:'{}'});
+  assert.equal(first.status,200);
+  const second = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Forwarded-For':'198.51.100.2'},body:'{}'});
+  assert.equal(second.status,429); assert.ok(second.headers.get('retry-after')); assert.equal(calls,1);
+});
+test('HTTP admission gate rejects excess IMAP operations and recovers after completion', async t => {
+  let release, started;
+  const connected = new Promise(resolve => { started = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const server = createApp({ limits: { maxActive: 1 }, mailboxConfig: () => mailboxConfig,
+    imapFactory: () => fakeImap(original, {
+      mailbox: { uidValidity:123n,uidNext:31,exists:30 },connect: async () => { started(); await held; }
+    }) }).listen(0,'127.0.0.1');
+  await new Promise(resolve => server.once('listening',resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url=`http://127.0.0.1:${server.address().port}/api/mailbox/challenges`;
+  const options={method:'POST',headers:{'Content-Type':'application/json'},body:'{}'};
+  const first=fetch(url,options); await connected;
+  const second=await fetch(url,options); assert.equal(second.status,503);
+  release(); assert.equal((await first).status,200);
+  assert.equal((await fetch(url,options)).status,200);
 });

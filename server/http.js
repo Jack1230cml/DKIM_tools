@@ -1,67 +1,58 @@
 const express = require('express');
-const multer = require('multer');
 const path = require('node:path');
-const { verifyMessage } = require('./verify');
-const { inspectMsg, MAGIC } = require('./msg');
 const mailbox = require('./mailbox');
-const { createChallenge, findChallenge } = require('./challenge');
+const { createChallenge, findChallenge, decodeChallenge } = require('./challenge');
+const { verifyIsolated } = require('./verify-isolated');
+const { securityHeaders, jsonFromSameSite, limiter, createGate, createChallengeCache } = require('./security');
 
-function createApp({ resolver, mailboxConfig = mailbox.loadConfig, imapFactory } = {}) {
+function createApp({ resolver, mailboxConfig = mailbox.loadConfig, imapFactory,
+  verify = verifyIsolated, limits = {} } = {}) {
   const app = express();
   app.disable('x-powered-by');
+  if (process.env.TRUSTED_PROXIES) app.set('trust proxy', process.env.TRUSTED_PROXIES.split(',').map(value => value.trim()).filter(Boolean));
+  app.use(securityHeaders());
   app.use((req, res, next) => {
-    res.set('Cache-Control', 'no-store');
-    res.set('X-Content-Type-Options', 'nosniff');
-    next();
+    res.set('Cache-Control', 'no-store'); res.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=()'); next();
   });
-  const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0, parts: 1 } });
-  app.get('/api/health', (req, res) => res.json({ status: 'ok', apiVersion: 2, features: { publicSubjectChecks: true } }));
-  app.post('/api/verify', upload.single('email'), async (req, res, next) => {
-    if (!req.file?.buffer.length) return res.status(400).json({ error: '請選擇非空白的 .eml 或 .msg 檔案。' });
-    try {
-      const isMsg = /\.msg$/i.test(req.file.originalname) || req.file.buffer.subarray(0, 8).equals(MAGIC);
-      res.json(isMsg ? await inspectMsg(req.file.buffer, resolver) : await verifyMessage(req.file.buffer, resolver));
-    }
-    catch (error) { next(error); }
-  });
-  app.use('/api/mailbox', (req, res, next) => {
+  app.get('/api/health', (req, res) => res.json({ status: 'ok', apiVersion: 3, features: { publicSubjectChecks: true } }));
+  const run = createGate(limits.maxActive ?? 2);
+  const cached = createChallengeCache({ cooldownMs: limits.cooldownMs ?? 10000 });
+  const config = (req, res, next) => {
     try {
       req.mailboxConfig = mailboxConfig();
-      if (!req.mailboxConfig.enabled) throw Object.assign(new Error('Mailbox 功能尚未啟用，請先設定伺服器的 mailbox.json。'), { status: 503 });
+      if (!req.mailboxConfig.enabled) throw Object.assign(new Error('Mailbox 功能尚未啟用。'), { status: 503 });
       next();
     } catch (error) { next(error); }
-  });
-  // Legacy administrative endpoints remain private; the public UI uses challenges only.
-  const adminOnly = (req, res, next) => {
-    try { mailbox.authorize(req.mailboxConfig, req.get('authorization')); next(); }
-    catch (error) { next(error); }
   };
-  app.get('/api/mailbox/messages', adminOnly, async (req, res, next) => {
-    try { res.json(await mailbox.listMessages(req.mailboxConfig, imapFactory)); }
+  const body = [jsonFromSameSite, express.json({ limit: '4kb', strict: true, inflate: false })];
+  app.post('/api/mailbox/challenges', ...body, limiter(limits.create ?? 10, 15 * 60 * 1000), config, async (req, res, next) => {
+    try { res.json(await run(() => createChallenge(req.mailboxConfig, imapFactory))); }
     catch (error) { next(error); }
   });
-  app.post('/api/mailbox/verify', adminOnly, express.json({ limit: '2kb' }), async (req, res, next) => {
+  app.post('/api/mailbox/challenges/check', ...body, limiter(limits.check ?? 120, 60 * 1000), config, async (req, res, next) => {
     try {
-      const { uid, uidValidity } = req.body || {};
-      const raw = await mailbox.readMessage(req.mailboxConfig, uid, uidValidity, imapFactory);
-      res.json(await verifyMessage(raw, resolver));
+      const token = req.body?.challenge;
+      const challenge = decodeChallenge(token, req.mailboxConfig);
+      const response = await cached(token, challenge.expiresAt, () => run(async () => {
+        const found = await findChallenge(req.mailboxConfig, token, imapFactory);
+        if (!found) return { state: 'waiting' };
+        return { state: 'matched', subject: found.subject, result: await verify(found.raw, resolver) };
+      }));
+      res.json(response);
     } catch (error) { next(error); }
   });
-  app.post('/api/mailbox/challenges', async (req, res, next) => {
-    try { res.json(await createChallenge(req.mailboxConfig, imapFactory)); }
-    catch (error) { next(error); }
-  });
-  app.post('/api/mailbox/challenges/check', express.json({ limit: '4kb' }), async (req, res, next) => {
-    try {
-      const found = await findChallenge(req.mailboxConfig, req.body?.challenge, imapFactory);
-      if (!found) return res.json({ state: 'waiting' });
-      res.json({ state: 'matched', uid: found.uid, subject: found.subject, result: await verifyMessage(found.raw, resolver) });
-    } catch (error) { next(error); }
-  });
-  app.use(express.static(path.join(__dirname, '..', 'dist'), { index: 'index.html' }));
+  // Removed upload and administrative APIs are deliberately unreachable, even with an old token.
+  app.use('/api', (req, res) => res.status(404).json({ error: '找不到此 API。' }));
+  app.use(express.static(path.join(__dirname, '..', 'dist'), { index: 'index.html', dotfiles: 'deny' }));
   app.use((error, req, res, next) => {
-    if (error instanceof multer.MulterError) return res.status(error.code === 'LIMIT_FILE_SIZE' ? 413 : 400).json({ error: '上傳只接受一個檔案，上限 10 MiB。' });
-    res.status(error.status || 500).json({ error: error.status ? error.message : '驗證服務出現錯誤，請稍後重試。' });
+    if (res.headersSent) return next(error);
+    let status = Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500;
+    const text = error.type === 'entity.parse.failed' ? 'JSON 格式不正確。'
+      : error.type === 'entity.too.large' ? '請求過大。'
+      : error.type === 'encoding.unsupported' ? '不接受壓縮請求。'
+      : error.status ? error.message : '驗證服務出現錯誤，請稍後重試。';
+    if (status === 503 || status === 429) res.set('Retry-After', '10');
+    res.status(status).json({ error: text });
   });
   return app;
 }

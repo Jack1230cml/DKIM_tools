@@ -4,9 +4,11 @@ const { randomBytes } = require('node:crypto');
 
 // Publish a fully written key atomically so concurrent Plesk workers share one key.
 function loadChallengeSecret(config, filename) {
-  for (const key of ['challengeSecret', 'accessToken']) {
-    if (typeof config[key] === 'string' && config[key].length >= 32) return config[key];
+  if (config.challengeSecret) {
+    if (typeof config.challengeSecret !== 'string' || config.challengeSecret.length < 32) throw Error('Invalid signing secret');
+    return config.challengeSecret;
   }
+  // Never reuse a formerly shared UI/admin access code as the public challenge signing key.
   const keyPath = path.join(path.dirname(path.resolve(filename)), '.challenge-secret');
   function read() {
     const secret = fs.readFileSync(keyPath, 'utf8').trim();

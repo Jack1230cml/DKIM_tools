@@ -1,149 +1,122 @@
 # DKIM Checker · React + Node.js
 
-網頁版郵件 DKIM 驗證工具，適合 Plesk Node.js / Passenger。React 前端與 Express API 使用同一網域，由 `app.js` 啟動，**不需要 Python、資料庫或 API key**。
+Plesk 網頁版 DKIM 驗證工具。訪客產生隨機 subject，把測試郵件寄到指定地址，系統從 IMAP 取得匹配的新郵件，查詢 DNS key 並驗證 DKIM。毋須登入、輸入存取碼、Python 或資料庫。
 
-網頁使用隨機 subject 寄信驗證流程：產生 subject、寄送測試郵件，系統從 IMAP 讀取對應原始 MIME，以系統 DNS resolver 查詢 TXT public key，再用 `mailauth` 驗證簽章及已簽署內容。支援多個簽章、RSA 與 Ed25519；每封郵件最多 10 MiB、10 個簽章。郵件只在記憶體處理，不寫入磁碟。網頁不提供手動檔案上傳；後端原有上傳 API 保留供既有整合使用。
-
-## Plesk mailbox（IMAP）設定
-
-訪客直接按「產生 subject 並等待郵件」，不需要登入或輸入 mailbox 存取碼。IMAP 帳號密碼只在後端設定，公開頁面不提供郵箱清單或任意 UID 讀信功能。
-
-1. 在 Application Root 複製範本（如已有設定檔，保留原檔）：
-
-   ```bash
-   cp -n config/mailbox.example.json config/mailbox.json
-   chmod 600 config/mailbox.json
-   ```
-
-2. 用 Plesk File Manager 或文字編輯器填入 `config/mailbox.json`：
-
-   ```json
-   {
-     "enabled": true,
-     "imap": {
-       "host": "mail.your-domain.com",
-       "port": 993,
-       "user": "checker@your-domain.com",
-       "password": "你的郵箱密碼",
-       "mailbox": "INBOX"
-     },
-     "listLimit": 20
-   }
-   ```
-
-   `host` 使用 Plesk「設定郵件用戶端」提供、符合郵件 TLS 憑證的主機名稱。程式固定使用 TLS（預設 993）及驗證憑證；不要改成不符合憑證的 localhost 或 IP。`user` 是完整郵件地址，亦會顯示為測試收件地址；`password` 是該郵箱密碼，不是 Plesk 管理員密碼。`mailbox` 預設 `INBOX`，可改成該帳號有權讀取的資料夾。
-
-3. 依 Node.js 部署流程安裝及 build，build 成功後會自動更新 Application Root 的 `tmp/restart.txt`，通知 Plesk / Passenger 重啟後端；亦可在 Plesk 按 **Restart App**。
-4. 使用 HTTPS 開啟網站，直接按 **產生 subject 並等待郵件**。
-
-設定檔和內部密鑰必須位於公開的 `dist` 目錄之外。`config/mailbox.json` 和 `config/.challenge-secret*` 已被 `.gitignore` 排除，請勿強制加入 Git。若設定放在專案以外，可在 Plesk 自訂環境變數設定 `MAILBOX_CONFIG` 為私有 JSON 檔案的絕對路徑。JSON 密碼中的雙引號及反斜線需按 JSON 規則跳脫。
-
-後端會在設定檔所在目錄自動建立 `.challenge-secret`（權限 600），供 Plesk 各個 worker 使用同一個內部簽署密鑰。Node.js 執行帳號需要該目錄的寫入權限。若目錄必須唯讀，可在私有設定檔加入至少 32 字元的隨機 `challengeSecret`；不需要輸入到網頁。舊設定內已有的有效 `accessToken` 仍可作內部密鑰，無需修改，也不會傳到前端。更換密鑰會令尚未完成的測試失效。
-
-連線以 **read-only / EXAMINE** 模式開啟資料夾，不標示已讀、不刪信、不修改旗標。下載採用 UID 及 UIDVALIDITY，避免 mailbox 重建後誤讀另一封郵件；超過 10 MiB 或下載不完整會停止驗證。每次操作建立並關閉 IMAP 連線，不維持背景同步。公開 API 只回傳匹配測試的 DKIM 結果，不回傳郵件本文或附件。
-
-伺服器需能連到 IMAP 主機 TCP 993，郵件服務須提供有效 TLS 憑證。連接失敗時檢查 Plesk Mail、帳號、憑證及防火牆，不要停用 TLS 驗證。測試使用模擬 IMAP client 及真實簽署郵件，尚未驗證你的實際 Plesk 連線。
-
-## 用隨機 Subject 自動檢查
-
-1. 在網頁按 **產生 subject 並等待郵件**，無需輸入存取碼。
-2. 系統先連接 mailbox 記錄 UIDNEXT / UIDVALIDITY，然後顯示收件地址及 `DKIM-CHECK-` 加上 32 位隨機十六進位字元的 subject。
-3. 用你想測試的寄件帳號寄送新郵件，subject 完整貼上系統產生的值，不要加 `Re:`、前後空白或其他文字。
-4. 保持本頁開啟。頁面每 10 秒查詢一次；找到開始後收到且 subject **完全相符（包括大小寫）** 的第一封郵件後，自動驗證並顯示 DKIM 結果。
-5. 最多等待 15 分鐘，可隨時按 **停止等待**。逾時或重新整理頁面後，可產生新的 subject 再測試。
-
-IMAP 主旨搜尋只作候選篩選，後端會再核對解碼後的完整主旨及 UID 範圍；多了其他文字或開始前的郵件不會被選中。搜尋不受 `listLimit` 限制；相似候選超過 100 封時會停止，要求重新產生 subject。只搜尋 `imap.mailbox` 指定資料夾。
-
-每次測試有後端 HMAC 簽署及期限，訪客不能任意改寫 subject 或 UID 範圍。只允許檢查該次隨機主旨匹配的新郵件。識別資料保留於目前頁面的記憶體，不寫入 localStorage，不需資料庫或背景程序；頁面關閉或按停止後不會繼續輪詢。識別資料可用於讀取該次測試結果，不應分享。
-
-找到郵件只代表 subject 配對成功，**不代表 DKIM 通過**；請查看實際驗證結果，也不能單憑 subject 確認寄件人身份。
-
-舊管理 API `/api/mailbox/messages` 及 `/api/mailbox/verify` 仍需後端 `accessToken` 授權；沒有配置時無法使用。公開網頁不使用這些 API，亦不再提供管理存取碼輸入。
-
-## 既有檔案上傳 API（不在網頁顯示）
-
-亦接受 Outlook `.msg` 檔案，會讀取其中的 transport headers，提取 DKIM domain / selector，並查詢 DNS TXT record。不會重建 MIME 後冒充原始郵件進行驗證。
-
-**MSG 結果只屬 header / DNS 檢查，所有簽章均標示「未驗證簽章」**。MSG 通常沒有保留可確認的完整原始 MIME 位元組，因此無法可靠核對 DKIM body hash 或簽章。找到 DNS key 不代表 key 與簽章相符。需要完整 DKIM 驗證時，請提供原始 `.eml`；把 MSG 轉成 EML 亦未必能還原原始郵件。
-
-沒有 transport headers、沒有 DKIM header、DNS 查詢失敗及損壞檔案均會顯示原因。郵件內容與附件不會被輸出或儲存。測試使用程式產生的 Outlook compound-file 容器，不包含真實私人郵件。
+只顯示測試郵件的 DKIM 結果，不顯示 mailbox 清單、本文或附件。舊上傳／管理 API 已移除。公開部署前閱讀 [安全檢查及上線要求](SECURITY_REVIEW.md)。
 
 ## Plesk 部署
 
-前提：Plesk 管理員已安裝及啟用 **Node.js extension / Node.js Toolkit**，並提供 Node.js 24 LTS（或 Node.js 22.12 以上）。沒有 Node.js 選項時，需要主機供應商或管理員啟用。
-
-1. 將本 repository 放入網站 subscription 內的目錄，例如 `httpdocs/DKIM_tools`。Plesk 的 Application Root 應指向有 `package.json` 和 `app.js` 的目錄。
-2. 在此目錄執行以下指令。SSH 若沒有 `node` / `npm`，先使用 Plesk 該站選定版本的 Node.js 路徑；不要用不相容的系統 Node.js。
-
-   ```bash
-   git pull origin main
-   npm ci --include=dev
-   npm run build
-   npm test
-   ```
-
-   亦可在 Plesk Node.js 頁面使用 NPM install / Run script 功能。編譯需要 devDependencies 中的 Vite，因此 production 模式下安裝時亦須保留 dev dependencies。
-
-3. 設定網站的 Node.js：
-
-   | Plesk 欄位 | 設定 |
-   | --- | --- |
-   | Node.js version | 24 LTS，或 22.12 以上 |
-   | Application mode | Production |
-   | Application Root | `httpdocs/DKIM_tools`（按你的實際路徑） |
-   | Document Root | `httpdocs/DKIM_tools/dist` |
-   | Application Startup File | `app.js` |
-
-   Application Root / Document Root 的選擇器可能相對 subscription 根目錄顯示路徑；最終 Document Root 必須對應 Application Root 下的 `dist`。先 build 才會出現此目錄。不要把整個專案設為公開的靜態目錄。
-
-4. 按 **Enable Node.js**，再按 **Restart App**。Plesk / Passenger 負責程序及路由，不需要在 SSH 額外 `npm start`、PM2 或開放 3000 port。
-5. 啟用網站 SSL 憑證及 HTTPS。用瀏覽器開啟你的網域，即可看到上傳介面。`/api/health` 應回傳 `{"status":"ok"}`；此端點只驗證服務運作，不代表 DNS 正常。
-
-### 更新
+需要 Plesk Node.js extension、Node.js 24 LTS（最低 22.12），以及可連接 IMAP TLS 993、外部 DNS 的網絡。
 
 ```bash
 cd /你的/ApplicationRoot
- git pull origin main
+git pull origin main
 npm ci --include=dev
 npm run build
 npm test
+npm audit --omit=dev
 ```
 
-build 成功後會自動更新 Application Root 的 `tmp/restart.txt`，通知 Plesk / Passenger 重啟後端；亦可在 Plesk 按 **Restart App**。
+| Plesk 設定 | 值 |
+| --- | --- |
+| Application Root | 有 `package.json` / `app.js` 的專案目錄 |
+| Document Root | Application Root 下的 `dist` |
+| Startup File | `app.js` |
+| Application mode | Production |
+| Node.js | 建議 24 LTS |
 
-### 確認後端是否已更新
+在 Plesk 自訂環境變數設 `NODE_ENV=production`、`PUBLIC_ORIGIN=https://dkim.readyspace.com.hk`（改用其他網域時按實際值設定）；PUBLIC_ORIGIN 只包含協定、主機及可選 port，不含路徑。啟用 Node.js、HTTPS 憑證及 HTTP→HTTPS redirect。執行 `npm run build` 後會更新 `tmp/restart.txt` 通知 Passenger 重啟；亦可在 Plesk 按 **Restart App**。不要另外公開 3000 port、Vite 開發伺服器或整個 repository。
 
-新網頁但仍顯示「Mailbox 存取碼不正確」，通常代表 Passenger 仍運行舊後端，或 Node.js 的 Application Root 指向另一個 checkout。`npm run build` 只靠靜態編譯不能替換已載入的 Node.js 程式；本版本另外透過 `postbuild` 更新 `tmp/restart.txt` 通知 Passenger 重啟。若 Passenger 自訂了 restart 目錄，請使用 Plesk 的 Restart App。
+## 私有 mailbox 設定
 
-在瀏覽器開啟 `https://你的網域/api/health`，新後端應回傳 `apiVersion: 2` 及 `features.publicSubjectChecks: true`。若只有 `status: ok`，後端仍是舊版；在 Plesk 按 Restart App，確認 Application Root 與執行 git pull / npm run build 的目錄一致，Startup File 是 `app.js`。若仍沒有更新，可 Disable Node.js 後再 Enable Node.js。不要用提供舊存取碼的方式繞過部署問題。
-
-### 故障排查
-
-- **502 / Application failed to start**：查看 Plesk 網站 Logs；檢查 Node.js 版本、Application Root、`app.js` 和 `node_modules` 是否正確。
-- **首頁 404 / 空白**：確認 `npm run build` 成功及 Document Root 指向產生的 `dist`。本部署方式預設使用網域或子網域根路徑，不支援直接放在 URL 子路徑。
-- **413 / 上傳被攔截**：檢查 Plesk 的 Nginx / Apache request body、WAF 及上傳限制，允許至少 12 MiB request body；程式的單檔限制仍為 10 MiB。
-- **TEMPERROR / DNS failure**：伺服器須能透過系統設定的 DNS resolver 查詢外部 TXT（一般需要 UDP/TCP 53）。可在 Application Root 執行 `node -e "require('node:dns').promises.resolveTxt('20230601._domainkey.gmail.com').then(console.log).catch(console.error)"`。DNS 失敗不能視為簽章無效；應先修復主機 DNS / 防火牆設定。
-
-公開部署建議於 Plesk 或反向代理設定流量限制；每份上傳有大小及簽章數限制，但程式未包含帳號認證及全站 rate limiting。
-
-## 本機開發及測試
+請使用專門接收測試的獨立 mailbox，不能使用私人或公司日常信箱。預設功能關閉。
 
 ```bash
+cp -n config/mailbox.example.json config/mailbox.json
+chmod 600 config/mailbox.json
+```
+
+填入：
+
+```json
+{
+  "enabled": true,
+  "imap": {
+    "host": "mail.your-domain.com",
+    "port": 993,
+    "user": "checker@your-domain.com",
+    "password": "你的郵箱密碼",
+    "mailbox": "INBOX"
+  }
+}
+```
+
+使用 Plesk「設定郵件用戶端」提供、與 TLS 憑證相符的主機名。`user` 是完整郵件地址，會公開顯示作為收件地址。不要使用管理員密碼，也不要停用憑證驗證。JSON 密碼中的雙引號、反斜線需正確跳脫。
+
+設定檔及 `.challenge-secret` 必須在公開的 `dist` 外，已被 Git 忽略。建議把 JSON 放到所有網站 document root 之外，並在 Plesk 用 `MAILBOX_CONFIG` 指向其絕對路徑。後端首次在設定檔所在目錄自動建立權限 600 的 `.challenge-secret`，各個 worker 共用；若目錄唯讀，可在 JSON 提供至少 32 字元的隨機 `challengeSecret`。舊 `accessToken` 欄位已不使用，不會再用曾經分享的存取碼作簽署密鑰。首次升級可能令等待中的測試失效，重新產生 subject 即可；已配置 `challengeSecret` 則繼續使用。舊 `listLimit` 欄位可刪除，已不使用。
+
+IMAP 開啟 read-only / EXAMINE，不標示已讀、不刪信、不修改旗標。應用程式只在記憶體處理原始郵件，**收到的信件仍保留在 Plesk mailbox**。請由郵件管理員設定 quota、大小限制及定期清理，並向使用者公佈保留期限。
+
+## 使用
+
+1. 按「產生 subject 並等待郵件」。
+2. 用想測試的寄件帳號，寄信到畫面顯示的地址，subject 完整貼上隨機值。
+3. 保持網頁開啟。每 10 秒檢查一次，等待最多 15 分鐘。
+4. 系統只驗證開始後收到、subject **完全相同（包括大小寫）** 的第一封信。`Re:`、額外文字、前後空白和舊信不會被選中。
+5. 顯示每個 DKIM 簽章結果。可停止等待或重新產生 subject。
+
+識別資料只存在目前頁面記憶體，不放入 URL 或 localStorage。它可以讀取該次測試結果，不應分享。後端 HMAC 保護 subject、UID 起點、UIDVALIDITY 及期限。沒有背景寄信、同步或刪除工作。只搜尋 `imap.mailbox`；相似候選超過 100 封會要求重新開始。
+
+## 公開服務限制及反向代理
+
+預設每個 IP 每 15 分鐘可建立 10 次測試、每分鐘查詢 120 次。每程序最多兩個 IMAP/驗證工作；同測試的同時請求合併，每 10 秒查一次，完成結果快取到到期。快取最多 500 筆，不存本文。超額回傳 429 或 503。
+
+限制、快取是**每程序**，不跨 Plesk worker 或重啟。請在 Nginx/邊緣服務做全站 rate/connection limits，並按記憶體及 IMAP 容量限制 worker 數目。只靠應用層限制不能抵禦分散式攻擊。
+
+預設不信任 `X-Forwarded-For`。Plesk 如把所有用戶顯示成 loopback，這些 IP 會共享限額。確認反向代理的 forwarding headers 設定及阻擋外部直連後，才在 Plesk 配置 `TRUSTED_PROXIES=127.0.0.1/32,::1/128`（按實際代理地址調整），不要信任全部地址或任意客戶端 header。
+
+所有 API POST 只接受同站 JSON（4 KiB），拒絕壓縮 request。Nginx 可設 request body 上限 16 KiB，並設定 body read timeout；後端讀信與驗證最多約 55 秒，proxy response timeout 可設約 60 秒。郵件本身由 IMAP 下載，最多 10 MiB、64 KiB headers、十個 DKIM 簽章。解析在有期限及記憶體限制的 worker 執行；超限會停止，並非驗證通過。
+
+Plesk Nginx 可能直接提供 `dist`，不經 Express。請在網站 HTTPS 的「Additional nginx directives」或相應 web server 設置安全標頭，避免在別處重複發出矛盾值。以下僅為 header 範例；請先驗證 Nginx 設定，所有網站的通用 rate-limit zone 必須由管理員在適當 http context 設定，不能直接貼到此 server 欄位：
+
+```nginx
+add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; upgrade-insecure-requests" always;
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header Referrer-Policy "no-referrer" always;
+add_header Permissions-Policy "camera=(), microphone=(), geolocation=()" always;
+add_header Strict-Transport-Security "max-age=31536000" always;
+```
+
+若 Plesk 已管理 HSTS，使用其設定並避免重複。安全標頭必須驗證在**實際首頁**及 API 都存在；不要只依賴本機測試。保護 `.git`、設定、密鑰、備份及 logs，避免 API request body/token 被 WAF 或 access logger 記錄。
+
+## 更新與驗證
+
+```bash
+git pull origin main
 npm ci --include=dev
 npm run build
 npm test
-npm start
+npm audit --omit=dev
 ```
 
-預設 port 3000，可用 `PORT` 改寫。React 修改後重新 `npm run build`；Node.js 修改後重啟。Node.js 內建 test runner 會用臨時 RSA key 產生真實簽章，驗證正常郵件、內容竄改、錯誤 key、DNS timeout、多重簽章及 HTTP 上傳。測試 DNS 使用注入的 resolver，不依賴外部 DNS。
+Plesk 按 Restart App，然後檢查 `https://你的網域/api/health`：
 
-## 結果及限制
+```json
+{"status":"ok","apiVersion":3,"features":{"publicSubjectChecks":true}}
+```
 
-- **PASS**：目前 DNS key 驗證簽章成功。
-- **FAIL**：簽章或本文核對失敗。
-- **TEMPERROR**：暫時 DNS 錯誤，無法判定。
-- **NEUTRAL / POLICY / PERMERROR**：格式、key、演算法或政策問題，均不是驗證通過；以顯示的原因為準。
+`/api/verify`、`/api/mailbox/messages`、`/api/mailbox/verify` 應回傳 404。`/config/mailbox.json`、`/.git/config`、`/config/.challenge-secret` 不可讀取。若仍回舊版，確認 Application Root 與 git pull 的目錄相同，Startup File 是 `app.js`，必要時 Disable / Enable Node.js。不需要填回舊存取碼。
 
-採用 mailauth strict 模式，拒絕 SHA-1 及小於 1024-bit 的 RSA key。`l=` 可能只簽署部分本文，介面會顯示提醒。使用目前 DNS，不查歷史 key；寄件後更換 key 可能令舊郵件驗證失敗。不提供 SPF、DMARC、ARC 或 DNSSEC 驗證，也不判斷寄件人可信程度。請上傳未經轉寄或編輯的完整原始郵件。
+- **502 / TLS / 連接失敗**：檢查 IMAP 主機、帳號、憑證、防火牆及 Plesk Logs。
+- **429 / 503**：等待 `Retry-After` 再試，檢查 proxy IP 是否正確及 worker / mailbox 容量。
+- **TEMPERROR / DNS failure**：修復 server 的 DNS resolver / 防火牆，不能當作簽章無效。
+- **首頁 404**：確認 build 成功及 Document Root 是 `dist`。本專案使用網域根路徑。
 
-舊 Python / Flask 版本保留於 `app.py`、`templates/`、`requirements.txt` 及 `tests/test_app.py`，毋須安裝或啟動，Plesk 請使用上述 Node.js 流程。
+本機開發用 `npm start`（預設 3000，可用 `PORT` 改寫）。成功 build 後 production 可 `npm prune --omit=dev`；下次編譯先重裝 dev dependencies。測試用臨時 RSA keys 與模擬 IMAP client，不使用私人郵件或實際 mailbox 密碼；包含真正 worker 的驗證及逾時測試。部署的 IMAP、TLS、DNS 及代理仍需獨立確認。
+
+## 驗證結果
+
+PASS 表示已簽署部分與目前 DNS key 相符；FAIL 表示核對失敗；TEMPERROR 表示暫時 DNS 錯誤。NEUTRAL / POLICY / PERMERROR 均不是通過。使用 strict 模式，拒絕 SHA-1 和小於 1024-bit RSA keys；支援 RSA / Ed25519。`l=` 可能只涵蓋部分本文，會顯示提醒。DNS key 更換可能令舊郵件失敗，不提供歷史 key、SPF、DMARC、ARC 或 DNSSEC 驗證，也不判定寄件人可信程度。
+
+舊 Python / Flask 檔案仍保留作歷史實作，公開部署只使用此 Node.js 服務。

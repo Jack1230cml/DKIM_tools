@@ -13,9 +13,12 @@ async function resolveTxt(name, type, { signal } = {}) {
 }
 
 async function verifyMessage(raw, resolver = resolveTxt) {
-  const separator = /\r?\n\r?\n/.exec(raw.toString('latin1'));
-  if (!separator) throw Object.assign(new Error('請上傳完整原始 .eml，包含 headers 與本文之間的空白行。'), { status: 400 });
-  const headers = raw.subarray(0, separator.index).toString('latin1');
+  if (raw.length > 10 * 1024 * 1024) throw Object.assign(new Error('郵件超過 10 MiB。'), { status: 413 });
+  let separator = raw.indexOf('\r\n\r\n');
+  if (separator < 0) separator = raw.indexOf('\n\n');
+  if (separator < 0) throw Object.assign(new Error('原始郵件缺少 headers 與本文的分隔行。'), { status: 400 });
+  if (separator > 64 * 1024) throw Object.assign(new Error('郵件 headers 超過 64 KiB。'), { status: 413 });
+  const headers = raw.subarray(0, separator).toString('latin1');
   const count = (headers.match(/^DKIM-Signature:/gim) || []).length;
   if (count > 10) throw Object.assign(new Error('每封郵件最多支援 10 個 DKIM 簽章。'), { status: 400 });
   if (!count) return { signature_count: 0, signatures: [], message: '郵件沒有 DKIM-Signature。' };
@@ -25,6 +28,7 @@ async function verifyMessage(raw, resolver = resolveTxt) {
   const lookup = async (name, type) => {
     if (controller.signal.aborted) throw dnsError('ETIMEOUT');
     const rows = await resolver(name, type, { signal: controller.signal });
+    if (rows.length > 10 || rows.reduce((sum, parts) => sum + parts.reduce((n, part) => n + Buffer.byteLength(part), 0), 0) > 16384) throw dnsError('ETOOBIG');
     records.set(name.toLowerCase().replace(/\.$/, ''), rows.map(parts => parts.join('')).join('\n'));
     return rows;
   };
