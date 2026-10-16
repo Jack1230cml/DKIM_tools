@@ -21,6 +21,7 @@
   },
   "homepage": "https://github.com/Jack1230cml/DKIM_tools#readme",
   "dependencies": {
+    "@kenjiuno/msgreader": "^1.29.0",
     "express": "^5.3.0",
     "mailauth": "^7.3.0",
     "multer": "^2.4.0",
@@ -28,6 +29,7 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "cfb": "^1.2.2",
     "vite": "^8.3.4"
   },
   "engines": {

@@ -59,3 +59,59 @@ test('HTTP serves React build and validates multipart uploads', async t => {
   const big = new FormData(); big.append('email', new Blob([Buffer.alloc(10 * 1024 * 1024 + 1)]), 'big.eml');
   assert.equal((await fetch(base + '/api/verify', { method: 'POST', body: big })).status, 413);
 });
+
+const CFB = require('cfb');
+const { readMsg, inspectMsgHeaders, inspectMsg, MAGIC } = require('../server/msg');
+function makeMsg(headers) {
+  const file = CFB.utils.cfb_new();
+  CFB.utils.cfb_add(file, '__properties_version1.0', Buffer.alloc(32));
+  if (headers !== undefined) CFB.utils.cfb_add(file, '__substg1.0_007D001F', Buffer.from(headers + '\0', 'utf16le'));
+  return CFB.write(file, { type: 'buffer' });
+}
+test('real MSG container extracts folded Unicode transport headers', async () => {
+  const headers = 'From: sender@example.com\r\nDKIM-Signature: v=1; a=rsa-sha256;\r\n d=example.com; s=test; b=abc; bh=abc\r\n';
+  const raw = makeMsg(headers);
+  assert.match(readMsg(raw), /DKIM-Signature/);
+  const result = await inspectMsg(raw, async (name, type) => {
+    assert.equal(name, 'test._domainkey.example.com'); assert.equal(type, 'TXT'); return [[record]];
+  });
+  assert.equal(result.verification, 'unavailable');
+  assert.equal(result.signatures[0].status, 'not_verified');
+  assert.equal(result.signatures[0].dns_status, 'found');
+  assert.equal(result.signatures[0].dns_record, record);
+});
+test('MSG missing transport headers does not claim absence of a signature in original mail', async () => {
+  const result = await inspectMsg(makeMsg(), resolve);
+  assert.equal(result.verification, 'unavailable');
+  assert.equal(result.signature_count, 0);
+  assert.match(result.message, /沒有保留 transport headers/);
+});
+test('MSG DNS failures never become cryptographic failure or success', async () => {
+  const headers = 'DKIM-Signature: d=example.com; s=test; b=abc\r\n';
+  for (const [code, expected] of [['ENODATA', 'missing'], ['ETIMEOUT', 'error']]) {
+    const result = await inspectMsgHeaders(headers, async () => { throw Object.assign(new Error(code), { code }); });
+    assert.equal(result.signatures[0].status, 'not_verified');
+    assert.equal(result.signatures[0].dns_status, expected);
+  }
+});
+test('invalid MSG and malformed headers handled safely', async () => {
+  assert.throws(() => readMsg(Buffer.from('not msg')), { status: 400 });
+  assert.throws(() => readMsg(Buffer.concat([MAGIC, Buffer.alloc(100)])), { status: 400 });
+  const result = await inspectMsgHeaders('DKIM-Signature: d=example.com; s=test; d=other.com', () => { throw Error('should not query'); });
+  assert.equal(result.signatures[0].dns_status, 'not_checked');
+});
+test('MSG uploads accepted, including magic detection without msg suffix', async t => {
+  const server = createApp({ resolver: resolve }).listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const url = `http://127.0.0.1:${server.address().port}/api/verify`;
+  for (const filename of ['outlook.msg', 'outlook.eml']) {
+    const form = new FormData(); form.append('email', new Blob([makeMsg('DKIM-Signature: d=example.com; s=test\r\n')]), filename);
+    const response = await fetch(url, { method: 'POST', body: form });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.input_format, 'msg'); assert.equal(data.signatures[0].status, 'not_verified');
+  }
+  const form = new FormData(); form.append('email', new Blob(['invalid']), 'bad.msg');
+  assert.equal((await fetch(url, { method: 'POST', body: form })).status, 400);
+});

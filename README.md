@@ -4,6 +4,14 @@
 
 上傳完整 `.eml` 原始郵件，系統讀取 DKIM domain / selector，以系統 DNS resolver 查詢 TXT public key，再用 `mailauth` 驗證簽章及已簽署內容。支援多個簽章、RSA 與 Ed25519；每次上傳最多 10 MiB、10 個簽章。上傳只在記憶體處理，不寫入磁碟。
 
+## Outlook .msg 支援
+
+亦接受 Outlook `.msg` 檔案，會讀取其中的 transport headers，提取 DKIM domain / selector，並查詢 DNS TXT record。不會重建 MIME 後冒充原始郵件進行驗證。
+
+**MSG 結果只屬 header / DNS 檢查，所有簽章均標示「未驗證簽章」**。MSG 通常沒有保留可確認的完整原始 MIME 位元組，因此無法可靠核對 DKIM body hash 或簽章。找到 DNS key 不代表 key 與簽章相符。需要完整 DKIM 驗證時，請提供原始 `.eml`；把 MSG 轉成 EML 亦未必能還原原始郵件。
+
+沒有 transport headers、沒有 DKIM header、DNS 查詢失敗及損壞檔案均會顯示原因。郵件內容與附件不會被輸出或儲存。測試使用程式產生的 Outlook compound-file 容器，不包含真實私人郵件。
+
 ## Plesk 部署
 
 前提：Plesk 管理員已安裝及啟用 **Node.js extension / Node.js Toolkit**，並提供 Node.js 24 LTS（或 Node.js 22.12 以上）。沒有 Node.js 選項時，需要主機供應商或管理員啟用。
