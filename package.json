@@ -6,7 +6,8 @@
   "scripts": {
     "start": "node app.js",
     "build": "vite build",
-    "test": "node --test tests/node.test.js"
+    "test": "node --test tests/node.test.js",
+    "postbuild": "node scripts/restart-passenger.js"
   },
   "repository": {
     "type": "git",

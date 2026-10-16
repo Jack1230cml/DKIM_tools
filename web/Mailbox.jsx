@@ -10,6 +10,7 @@ export default function Mailbox({ busy, setBusy, onResult, onMessage }) {
     });
     if (!response.headers.get('content-type')?.includes('application/json')) throw Error('Mailbox 服務未回傳正確結果，請檢查 Plesk 設定。');
     const data = await response.json();
+    if (response.status === 401) throw Error('網頁已更新，但後端仍要求舊存取碼。請在 Plesk 按 Restart App，並確認 Application Root 指向這個專案、啟動檔為 app.js。');
     if (!response.ok) throw Error(data.error || '無法讀取 mailbox。');
     return data;
   }

@@ -15,7 +15,7 @@ function createApp({ resolver, mailboxConfig = mailbox.loadConfig, imapFactory }
     next();
   });
   const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 0, parts: 1 } });
-  app.get('/api/health', (req, res) => res.json({ status: 'ok' }));
+  app.get('/api/health', (req, res) => res.json({ status: 'ok', apiVersion: 2, features: { publicSubjectChecks: true } }));
   app.post('/api/verify', upload.single('email'), async (req, res, next) => {
     if (!req.file?.buffer.length) return res.status(400).json({ error: '請選擇非空白的 .eml 或 .msg 檔案。' });
     try {

@@ -33,7 +33,7 @@
 
    `host` 使用 Plesk「設定郵件用戶端」提供、符合郵件 TLS 憑證的主機名稱。程式固定使用 TLS（預設 993）及驗證憑證；不要改成不符合憑證的 localhost 或 IP。`user` 是完整郵件地址，亦會顯示為測試收件地址；`password` 是該郵箱密碼，不是 Plesk 管理員密碼。`mailbox` 預設 `INBOX`，可改成該帳號有權讀取的資料夾。
 
-3. 依 Node.js 部署流程安裝及 build，然後在 Plesk 按 **Restart App**。
+3. 依 Node.js 部署流程安裝及 build，build 成功後會自動更新 Application Root 的 `tmp/restart.txt`，通知 Plesk / Passenger 重啟後端；亦可在 Plesk 按 **Restart App**。
 4. 使用 HTTPS 開啟網站，直接按 **產生 subject 並等待郵件**。
 
 設定檔和內部密鑰必須位於公開的 `dist` 目錄之外。`config/mailbox.json` 和 `config/.challenge-secret*` 已被 `.gitignore` 排除，請勿強制加入 Git。若設定放在專案以外，可在 Plesk 自訂環境變數設定 `MAILBOX_CONFIG` 為私有 JSON 檔案的絕對路徑。JSON 密碼中的雙引號及反斜線需按 JSON 規則跳脫。
@@ -109,7 +109,13 @@ npm run build
 npm test
 ```
 
-然後在 Plesk 按 **Restart App**。
+build 成功後會自動更新 Application Root 的 `tmp/restart.txt`，通知 Plesk / Passenger 重啟後端；亦可在 Plesk 按 **Restart App**。
+
+### 確認後端是否已更新
+
+新網頁但仍顯示「Mailbox 存取碼不正確」，通常代表 Passenger 仍運行舊後端，或 Node.js 的 Application Root 指向另一個 checkout。`npm run build` 只靠靜態編譯不能替換已載入的 Node.js 程式；本版本另外透過 `postbuild` 更新 `tmp/restart.txt` 通知 Passenger 重啟。若 Passenger 自訂了 restart 目錄，請使用 Plesk 的 Restart App。
+
+在瀏覽器開啟 `https://你的網域/api/health`，新後端應回傳 `apiVersion: 2` 及 `features.publicSubjectChecks: true`。若只有 `status: ok`，後端仍是舊版；在 Plesk 按 Restart App，確認 Application Root 與執行 git pull / npm run build 的目錄一致，Startup File 是 `app.js`。若仍沒有更新，可 Disable Node.js 後再 Enable Node.js。不要用提供舊存取碼的方式繞過部署問題。
 
 ### 故障排查
 

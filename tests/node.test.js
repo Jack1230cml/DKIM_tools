@@ -50,7 +50,11 @@ test('HTTP serves React build and validates multipart uploads', async t => {
   const base = `http://127.0.0.1:${server.address().port}`;
   const index = await fetch(base);
   assert.equal(index.status, 200); assert.match(await index.text(), /assets\/index-/);
-  assert.equal((await fetch(base + '/api/health')).status, 200);
+  const health = await fetch(base + '/api/health');
+  assert.equal(health.status, 200);
+  const healthData = await health.json();
+  assert.equal(healthData.apiVersion, 2);
+  assert.equal(healthData.features.publicSubjectChecks, true);
   const form = new FormData(); form.append('email', new Blob([await signed()]), 'test.eml');
   const response = await fetch(base + '/api/verify', { method: 'POST', body: form });
   assert.equal(response.status, 200); assert.equal(response.headers.get('cache-control'), 'no-store');

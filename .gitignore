@@ -9,3 +9,4 @@ npm-debug.log*
 config/mailbox.json
 config/*.local.json
 config/.challenge-secret*
+tmp/restart.txt
