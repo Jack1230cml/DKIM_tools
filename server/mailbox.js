@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { createHash, timingSafeEqual } = require('node:crypto');
 const { ImapFlow } = require('imapflow');
+const { loadChallengeSecret } = require('./challenge-secret');
 const LIMIT = 10 * 1024 * 1024;
 function problem(status, message) { return Object.assign(new Error(message), { status }); }
 function loadConfig(filename = process.env.MAILBOX_CONFIG || path.join(__dirname, '..', 'config', 'mailbox.json')) {
@@ -13,20 +14,21 @@ function loadConfig(filename = process.env.MAILBOX_CONFIG || path.join(__dirname
   }
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw problem(503, 'Mailbox 設定檔必須是 JSON object。');
   if (config.enabled !== true) return { enabled: false };
-  if (typeof config.accessToken !== 'string' || config.accessToken.length < 32 ||
-      !config.imap || !['host', 'user', 'password'].every(key => typeof config.imap[key] === 'string' && config.imap[key].trim()) ||
+  if (!config.imap || !['host', 'user', 'password'].every(key => typeof config.imap[key] === 'string' && config.imap[key].trim()) ||
       !Number.isInteger(config.imap.port) || config.imap.port < 1 || config.imap.port > 65535 ||
       typeof config.imap.mailbox !== 'string' || !config.imap.mailbox ||
       !Number.isInteger(config.listLimit) || config.listLimit < 1 || config.listLimit > 50) {
-    throw problem(503, 'Mailbox 設定不完整：請檢查 IMAP、listLimit 及至少 32 字元的 accessToken。');
+    throw problem(503, 'Mailbox 設定不完整：請檢查 IMAP、listLimit 。');
   }
+  try { config.challengeSecret = loadChallengeSecret(config, filename); }
+  catch { throw problem(503, '無法讀取或建立內部簽署密鑰；請允許 Node.js 帳號寫入設定檔所在目錄，或在設定檔提供至少 32 字元的 challengeSecret。'); }
   return config;
 }
 function authorize(config, authorization) {
   if (!config.enabled) throw problem(503, 'Mailbox 功能尚未啟用，請先設定伺服器的 mailbox.json。');
   const token = typeof authorization === 'string' && authorization.startsWith('Bearer ') ? authorization.slice(7) : '';
   const digest = value => createHash('sha256').update(value).digest();
-  if (!token || !timingSafeEqual(digest(token), digest(config.accessToken))) throw problem(401, 'Mailbox 存取碼不正確。');
+  if (typeof config.accessToken !== 'string' || config.accessToken.length < 32 || !token || !timingSafeEqual(digest(token), digest(config.accessToken))) throw problem(401, 'Mailbox 存取碼不正確。');
 }
 function makeClient(config) {
   return new ImapFlow({ host: config.imap.host, port: config.imap.port, secure: true,

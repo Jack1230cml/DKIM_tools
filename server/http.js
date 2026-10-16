@@ -27,15 +27,20 @@ function createApp({ resolver, mailboxConfig = mailbox.loadConfig, imapFactory }
   app.use('/api/mailbox', (req, res, next) => {
     try {
       req.mailboxConfig = mailboxConfig();
-      mailbox.authorize(req.mailboxConfig, req.get('authorization'));
+      if (!req.mailboxConfig.enabled) throw Object.assign(new Error('Mailbox 功能尚未啟用，請先設定伺服器的 mailbox.json。'), { status: 503 });
       next();
     } catch (error) { next(error); }
   });
-  app.get('/api/mailbox/messages', async (req, res, next) => {
+  // Legacy administrative endpoints remain private; the public UI uses challenges only.
+  const adminOnly = (req, res, next) => {
+    try { mailbox.authorize(req.mailboxConfig, req.get('authorization')); next(); }
+    catch (error) { next(error); }
+  };
+  app.get('/api/mailbox/messages', adminOnly, async (req, res, next) => {
     try { res.json(await mailbox.listMessages(req.mailboxConfig, imapFactory)); }
     catch (error) { next(error); }
   });
-  app.post('/api/mailbox/verify', express.json({ limit: '2kb' }), async (req, res, next) => {
+  app.post('/api/mailbox/verify', adminOnly, express.json({ limit: '2kb' }), async (req, res, next) => {
     try {
       const { uid, uidValidity } = req.body || {};
       const raw = await mailbox.readMessage(req.mailboxConfig, uid, uidValidity, imapFactory);

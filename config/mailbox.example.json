@@ -1,6 +1,5 @@
 {
   "enabled": false,
-  "accessToken": "",
   "imap": {
     "host": "mail.example.com",
     "port": 993,

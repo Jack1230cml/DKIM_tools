@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 
-export default function SubjectCheck({ api, busy, setBusy, onResult, onMessage, hasToken }) {
+export default function SubjectCheck({ api, busy, setBusy, onResult, onMessage }) {
   const [challenge, setChallenge] = useState(null);
   const [waiting, setWaiting] = useState(false);
   const work = useRef({ id: 0, timer: null, controller: null });
@@ -50,8 +50,8 @@ export default function SubjectCheck({ api, busy, setBusy, onResult, onMessage, 
     try { await navigator.clipboard.writeText(challenge.subject); onMessage('Subject 已複製；請完整保留大小寫，不要加上 Re: 或其他文字。'); }
     catch { onMessage('無法自動複製，請手動選取並複製 subject。'); }
   }
-  return <div className="subject-check"><h3>用隨機 subject 自動驗證</h3><p className="muted">先輸入上方存取碼，再產生 subject。用你想測試的寄件帳號寄信到指定 mailbox；只檢查開始後收到、subject 完全相符的第一封郵件。</p>
-    <div className="actions"><button type="button" disabled={busy || !hasToken} onClick={start}>產生 subject 並等待郵件</button>{waiting && <button type="button" className="secondary" onClick={stop}>停止等待</button>}</div>
+  return <div className="subject-check"><h3>用隨機 subject 自動驗證</h3><p className="muted">按下按鈕產生 subject，用你想測試的寄件帳號寄信到指定 mailbox；只檢查開始後收到、subject 完全相符的第一封郵件。</p>
+    <div className="actions"><button type="button" disabled={busy} onClick={start}>產生 subject 並等待郵件</button>{waiting && <button type="button" className="secondary" onClick={stop}>停止等待</button>}</div>
     {challenge && <div className="challenge-info"><p>收件地址：<strong>{challenge.recipient}</strong></p><label htmlFor="check-subject">完整 Subject</label><input id="check-subject" readOnly value={challenge.subject}/><button type="button" className="secondary" onClick={copy}>複製 subject</button><p className="muted">{waiting ? '等待收信中' : '已停止等待或完成檢查'} · 有效至 {new Date(challenge.expiresAt).toLocaleTimeString('zh-HK')}（15 分鐘）。請保持本頁開啟。</p></div>}
   </div>;
 }

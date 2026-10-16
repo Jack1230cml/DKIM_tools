@@ -8,3 +8,4 @@ dist/
 npm-debug.log*
 config/mailbox.json
 config/*.local.json
+config/.challenge-secret*

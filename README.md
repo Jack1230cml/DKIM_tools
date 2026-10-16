@@ -6,7 +6,7 @@
 
 ## Plesk mailbox（IMAP）設定
 
-可直接讀取一個 Plesk mailbox 的最近郵件，再逐封取得原始 MIME 做完整 DKIM 驗證。預設關閉，不需要提供任何密碼給開發者。
+訪客直接按「產生 subject 並等待郵件」，不需要登入或輸入 mailbox 存取碼。IMAP 帳號密碼只在後端設定，公開頁面不提供郵箱清單或任意 UID 讀信功能。
 
 1. 在 Application Root 複製範本（如已有設定檔，保留原檔）：
 
@@ -20,7 +20,6 @@
    ```json
    {
      "enabled": true,
-     "accessToken": "請換成至少32字元的隨機工具存取碼",
      "imap": {
        "host": "mail.your-domain.com",
        "port": 993,
@@ -32,37 +31,34 @@
    }
    ```
 
-   - `host`：Plesk 郵箱的 IMAP 主機，必須符合郵件服務 TLS 憑證。使用 Plesk「設定郵件用戶端」提供的主機名稱；不要隨便改成 localhost 或 IP。
-   - `port`：TLS IMAP 預設 993。程式固定使用加密連線及驗證 TLS 憑證，沒有關閉憑證檢查的選項。
-   - `user` / `password`：完整郵件地址及 mailbox 密碼，不是 Plesk 管理員登入。
-   - `mailbox`：預設 `INBOX`，也可填該帳號有權讀取的資料夾。
-   - `accessToken`：另外產生的工具存取碼，不是郵箱密碼。可在自己的 server 用 `node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"` 產生；填入 JSON 並只分享給有權讀取此 mailbox 的人。不要使用上面的示例文字。
-   - `listLimit`：列出最近 1–50 封郵件，預設 20。
+   `host` 使用 Plesk「設定郵件用戶端」提供、符合郵件 TLS 憑證的主機名稱。程式固定使用 TLS（預設 993）及驗證憑證；不要改成不符合憑證的 localhost 或 IP。`user` 是完整郵件地址，亦會顯示為測試收件地址；`password` 是該郵箱密碼，不是 Plesk 管理員密碼。`mailbox` 預設 `INBOX`，可改成該帳號有權讀取的資料夾。
 
 3. 依 Node.js 部署流程安裝及 build，然後在 Plesk 按 **Restart App**。
-4. 使用 HTTPS 開啟網站，在「連接 Plesk 郵箱」輸入 `accessToken`，按「載入最近郵件」，再選一封按「驗證」。郵箱密碼只由後端讀取，不會傳到瀏覽器。
+4. 使用 HTTPS 開啟網站，直接按 **產生 subject 並等待郵件**。
 
-所有 mailbox API 都需要存取碼；不要把它放在 URL 或前端程式。瀏覽器只在目前頁面的記憶體保留存取碼，不寫入 localStorage；可按「清除連接資料」清除存取碼、清單及結果。此功能是一個共用 mailbox 的存取控制，不是多使用者帳號系統。主機管理員仍應控制網站存取及流量。
+設定檔和內部密鑰必須位於公開的 `dist` 目錄之外。`config/mailbox.json` 和 `config/.challenge-secret*` 已被 `.gitignore` 排除，請勿強制加入 Git。若設定放在專案以外，可在 Plesk 自訂環境變數設定 `MAILBOX_CONFIG` 為私有 JSON 檔案的絕對路徑。JSON 密碼中的雙引號及反斜線需按 JSON 規則跳脫。
 
-連線以 **read-only / EXAMINE** 模式開啟資料夾，不標示已讀、不刪信、不修改旗標。下載採用 UID 及 UIDVALIDITY，避免 mailbox 重建後誤讀另一封郵件；超過 10 MiB 或下載不完整會停止驗證。每次操作建立並關閉 IMAP 連線，不維持背景同步。只列郵件主旨、寄件者、日期及大小，不在網頁呈現郵件 HTML 或附件。
+後端會在設定檔所在目錄自動建立 `.challenge-secret`（權限 600），供 Plesk 各個 worker 使用同一個內部簽署密鑰。Node.js 執行帳號需要該目錄的寫入權限。若目錄必須唯讀，可在私有設定檔加入至少 32 字元的隨機 `challengeSecret`；不需要輸入到網頁。舊設定內已有的有效 `accessToken` 仍可作內部密鑰，無需修改，也不會傳到前端。更換密鑰會令尚未完成的測試失效。
 
-`config/mailbox.json` 已被 `.gitignore` 排除，請勿強制加入 Git。它必須位於公開的 `dist` 目錄之外，並只允許 Plesk Node.js 執行帳號讀取。若你不想把設定放在專案內，可在 Plesk 自訂環境變數設定 `MAILBOX_CONFIG` 為私有 JSON 檔案的絕對路徑。JSON 密碼內的雙引號及反斜線需按 JSON 規則跳脫。
+連線以 **read-only / EXAMINE** 模式開啟資料夾，不標示已讀、不刪信、不修改旗標。下載採用 UID 及 UIDVALIDITY，避免 mailbox 重建後誤讀另一封郵件；超過 10 MiB 或下載不完整會停止驗證。每次操作建立並關閉 IMAP 連線，不維持背景同步。公開 API 只回傳匹配測試的 DKIM 結果，不回傳郵件本文或附件。
 
-網絡需允許網站 Node.js 連到 IMAP 主機 TCP 993，且郵件服務須提供有效 TLS 憑證。連接失敗時檢查 Plesk Mail、帳號、憑證及防火牆，不要停用 TLS 驗證。沒有你的實際 mailbox 設定前，測試只使用模擬 IMAP client 及真實簽署測試郵件，尚未驗證你的 Plesk 連線。
+伺服器需能連到 IMAP 主機 TCP 993，郵件服務須提供有效 TLS 憑證。連接失敗時檢查 Plesk Mail、帳號、憑證及防火牆，不要停用 TLS 驗證。測試使用模擬 IMAP client 及真實簽署郵件，尚未驗證你的實際 Plesk 連線。
 
 ## 用隨機 Subject 自動檢查
 
-不需要修改現有 `mailbox.json`。完成 IMAP 設定後：
+1. 在網頁按 **產生 subject 並等待郵件**，無需輸入存取碼。
+2. 系統先連接 mailbox 記錄 UIDNEXT / UIDVALIDITY，然後顯示收件地址及 `DKIM-CHECK-` 加上 32 位隨機十六進位字元的 subject。
+3. 用你想測試的寄件帳號寄送新郵件，subject 完整貼上系統產生的值，不要加 `Re:`、前後空白或其他文字。
+4. 保持本頁開啟。頁面每 10 秒查詢一次；找到開始後收到且 subject **完全相符（包括大小寫）** 的第一封郵件後，自動驗證並顯示 DKIM 結果。
+5. 最多等待 15 分鐘，可隨時按 **停止等待**。逾時或重新整理頁面後，可產生新的 subject 再測試。
 
-1. 在網頁「連接 Plesk 郵箱」輸入工具存取碼。
-2. 按 **產生 subject 並等待郵件**。系統先連接 mailbox 記錄 UIDNEXT / UIDVALIDITY，再產生 `DKIM-CHECK-` 加上 32 位隨機十六進位字元的 subject，顯示收件地址。
-3. 用你想測試的寄件帳號，寄送一封新郵件到該地址，subject 完整貼上系統產生的值，不要加 `Re:`、前後空白或其他文字。
-4. 保持本頁開啟。頁面每 10 秒向後端查詢一次；找到開始後收到且 subject **完全相符（包括大小寫）** 的第一封郵件後，下載原始 MIME 並自動顯示 DKIM 結果。
-5. 最多等待 15 分鐘，可隨時按 **停止等待**。逾時、重新整理頁面或停止後，可產生新的 subject 再測試。
+IMAP 主旨搜尋只作候選篩選，後端會再核對解碼後的完整主旨及 UID 範圍；多了其他文字或開始前的郵件不會被選中。搜尋不受 `listLimit` 限制；相似候選超過 100 封時會停止，要求重新產生 subject。只搜尋 `imap.mailbox` 指定資料夾。
 
-IMAP 主旨搜尋只作候選篩選，後端會核對解碼後的完整主旨及 UID 範圍。因此包含隨機字串但多了其他文字的信件不會被驗證，舊 UID 不會被選中。搜尋涵蓋設定資料夾內的新郵件，不受最近郵件清單的 `listLimit` 限制；相似候選超過 100 封會停止並要求重新產生 subject。若你把郵件放到另一資料夾，需相應修改 `imap.mailbox`。
+每次測試有後端 HMAC 簽署及期限，訪客不能任意改寫 subject 或 UID 範圍。只允許檢查該次隨機主旨匹配的新郵件。識別資料保留於目前頁面的記憶體，不寫入 localStorage，不需資料庫或背景程序；頁面關閉或按停止後不會繼續輪詢。識別資料可用於讀取該次測試結果，不應分享。
 
-每個 challenge 有 HMAC 簽署及期限，綁定目前 mailbox 設定，不需資料庫或背景程序；適用 Plesk 多個 Node.js worker。頁面關閉或按停止後不會繼續背景輪詢。更改 mailbox 或 accessToken 會令既有 challenge 失效。找到郵件只代表 subject 配對成功，**不代表 DKIM 通過**；應查看實際驗證結果，也不能單憑 subject 確認寄件人身份。
+找到郵件只代表 subject 配對成功，**不代表 DKIM 通過**；請查看實際驗證結果，也不能單憑 subject 確認寄件人身份。
+
+舊管理 API `/api/mailbox/messages` 及 `/api/mailbox/verify` 仍需後端 `accessToken` 授權；沒有配置時無法使用。公開網頁不使用這些 API，亦不再提供管理存取碼輸入。
 
 ## Outlook .msg 支援
 
