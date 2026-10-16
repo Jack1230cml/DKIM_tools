@@ -7,23 +7,8 @@ function App() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [result, setResult] = useState(null);
-  async function submit(event) {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    setBusy(true); setResult(null); setMessage('正在查詢 DNS 及驗證簽章…');
-    try {
-      const response = await fetch('/api/verify', { method: 'POST', body: form });
-      if (!response.headers.get('content-type')?.includes('application/json')) throw Error('伺服器未回傳驗證結果，請檢查 Plesk 上傳限制及 Node.js 設定。');
-      const data = await response.json();
-      if (!response.ok) throw Error(data.error || '驗證失敗，請稍後再試。');
-      setResult(data); setMessage(data.message || `找到 ${data.signature_count} 個 DKIM 簽章。`);
-    } catch (error) { setMessage(error.message); }
-    finally { setBusy(false); }
-  }
   return <main><div className="brand"><span className="logo">D</span> DKIM TOOLS <span className="badge">EMAIL AUTHENTICATION</span></div>
-    <header><p className="eyebrow">CHECK THE SIGNATURE. UNDERSTAND THE RESULT.</p><h1>驗證郵件的<br/><span>DKIM 簽章</span></h1><p className="intro">上傳原始郵件或連接郵箱，自動比對 DNS 公開金鑰，<br/>檢查已簽署的郵件內容有否被更改。</p></header>
-    <form onSubmit={submit} className="upload card"><div className="step">01 / 上傳郵件</div><h2>由一封原始郵件開始</h2><label htmlFor="email">選擇 .eml 或 .msg 檔案</label><input id="email" name="email" type="file" accept=".eml,.msg,message/rfc822,application/vnd.ms-outlook" required disabled={busy}/><button disabled={busy}>{busy ? '驗證中…' : '驗證 DKIM →'}</button><p className="muted">最大 10 MiB · 最多 10 個簽章 · 無需提供 private key</p></form>
-    <p className="muted">.eml：完整 DKIM 驗證。Outlook .msg：讀取 header 及查詢 DNS，無法確認原始 MIME，故不判定簽章通過或失敗。</p>
+    <header><p className="eyebrow">CHECK THE SIGNATURE. UNDERSTAND THE RESULT.</p><h1>驗證郵件的<br/><span>DKIM 簽章</span></h1><p className="intro">寄送一封測試郵件，自動比對 DNS 公開金鑰，<br/>檢查已簽署的郵件內容有否被更改。</p></header>
     <Mailbox busy={busy} setBusy={setBusy} onResult={setResult} onMessage={setMessage}/>
     <div role="status" aria-live="polite" className="message">{message}</div>
     {result?.limitation && <aside className="card warning" role="note">{result.limitation}</aside>}

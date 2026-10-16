@@ -2,7 +2,7 @@
 
 網頁版郵件 DKIM 驗證工具，適合 Plesk Node.js / Passenger。React 前端與 Express API 使用同一網域，由 `app.js` 啟動，**不需要 Python、資料庫或 API key**。
 
-上傳完整 `.eml` 原始郵件，系統讀取 DKIM domain / selector，以系統 DNS resolver 查詢 TXT public key，再用 `mailauth` 驗證簽章及已簽署內容。支援多個簽章、RSA 與 Ed25519；每次上傳最多 10 MiB、10 個簽章。上傳只在記憶體處理，不寫入磁碟。
+網頁使用隨機 subject 寄信驗證流程：產生 subject、寄送測試郵件，系統從 IMAP 讀取對應原始 MIME，以系統 DNS resolver 查詢 TXT public key，再用 `mailauth` 驗證簽章及已簽署內容。支援多個簽章、RSA 與 Ed25519；每封郵件最多 10 MiB、10 個簽章。郵件只在記憶體處理，不寫入磁碟。網頁不提供手動檔案上傳；後端原有上傳 API 保留供既有整合使用。
 
 ## Plesk mailbox（IMAP）設定
 
@@ -60,7 +60,7 @@ IMAP 主旨搜尋只作候選篩選，後端會再核對解碼後的完整主旨
 
 舊管理 API `/api/mailbox/messages` 及 `/api/mailbox/verify` 仍需後端 `accessToken` 授權；沒有配置時無法使用。公開網頁不使用這些 API，亦不再提供管理存取碼輸入。
 
-## Outlook .msg 支援
+## 既有檔案上傳 API（不在網頁顯示）
 
 亦接受 Outlook `.msg` 檔案，會讀取其中的 transport headers，提取 DKIM domain / selector，並查詢 DNS TXT record。不會重建 MIME 後冒充原始郵件進行驗證。
 
